@@ -83,6 +83,12 @@ function mapAuthErrorMessage(
       return { code, message: "Google sign-in popup was closed before completing." };
     case "auth/popup-blocked":
       return { code, message: "Browser blocked the Google sign-in popup. Please allow popups for this site." };
+    case "auth/unauthorized-domain":
+      return {
+        code,
+        message:
+          "This app domain is not yet listed under Firebase Authentication → Settings → Authorized domains.",
+      };
     case "auth/network-request-failed":
       return {
         code,
@@ -102,17 +108,21 @@ function mapAuthErrorMessage(
 async function ensureUserProfileDoc(user: User, fallbackName?: string): Promise<void> {
   const userPath = `users/${user.uid}`;
   const ref = doc(db, "users", user.uid);
+  const displayName = (
+    fallbackName?.trim() ||
+    user.displayName?.trim() ||
+    user.email?.split("@")[0] ||
+    "Operator"
+  ).slice(0, 100);
+  const email = (user.email ?? "").slice(0, 254);
+
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
         uid: user.uid,
-        displayName:
-          fallbackName?.trim() ||
-          user.displayName?.trim() ||
-          user.email?.split("@")[0] ||
-          "Operator",
-        email: user.email ?? "",
+        displayName,
+        email,
         createdAt: serverTimestamp(),
       });
     }
@@ -126,20 +136,24 @@ export async function login(
   password: string,
   rememberDevice = true
 ): Promise<AuthUser> {
+  let user: User;
   try {
     await setPersistence(
       auth,
       rememberDevice ? browserLocalPersistence : browserSessionPersistence
     );
     const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-    return mapFirebaseUser(credential.user);
+    user = credential.user;
   } catch (err) {
     const mapped = mapAuthErrorMessage(err, "login");
     throw new AuthActionError(mapped.message, mapped.code);
   }
+  await ensureUserProfileDoc(user);
+  return mapFirebaseUser(user);
 }
 
 export async function loginWithGoogle(rememberDevice = true): Promise<AuthUser> {
+  let user: User;
   try {
     await setPersistence(
       auth,
@@ -147,12 +161,13 @@ export async function loginWithGoogle(rememberDevice = true): Promise<AuthUser> 
     );
     const provider = new GoogleAuthProvider();
     const credential = await signInWithPopup(auth, provider);
-    await ensureUserProfileDoc(credential.user);
-    return mapFirebaseUser(credential.user);
+    user = credential.user;
   } catch (err) {
     const mapped = mapAuthErrorMessage(err, "google");
     throw new AuthActionError(mapped.message, mapped.code);
   }
+  await ensureUserProfileDoc(user);
+  return mapFirebaseUser(user);
 }
 
 export async function register(
@@ -160,6 +175,8 @@ export async function register(
   email: string,
   password: string
 ): Promise<AuthUser> {
+  const cleanName = fullName.trim().slice(0, 100);
+  let user: User;
   try {
     await setPersistence(auth, browserLocalPersistence);
     const credential = await createUserWithEmailAndPassword(
@@ -167,21 +184,20 @@ export async function register(
       email.trim(),
       password
     );
-    const cleanName = fullName.trim();
     if (cleanName) {
       await updateProfile(credential.user, { displayName: cleanName });
     }
-    await ensureUserProfileDoc(credential.user, cleanName);
-
-    return {
-      uid: credential.user.uid,
-      email: credential.user.email ?? email.trim(),
-      displayName: cleanName || email.trim().split("@")[0] || "Operator",
-    };
+    user = credential.user;
   } catch (err) {
     const mapped = mapAuthErrorMessage(err, "register");
     throw new AuthActionError(mapped.message, mapped.code);
   }
+  await ensureUserProfileDoc(user, cleanName);
+  return {
+    uid: user.uid,
+    email: user.email ?? email.trim(),
+    displayName: cleanName || email.trim().split("@")[0] || "Operator",
+  };
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
@@ -199,6 +215,12 @@ export async function logout(): Promise<void> {
 
 export function getCurrentUser(): AuthUser | null {
   return auth.currentUser ? mapFirebaseUser(auth.currentUser) : null;
+}
+
+export async function ensureCurrentUserDoc(): Promise<void> {
+  if (auth.currentUser) {
+    await ensureUserProfileDoc(auth.currentUser);
+  }
 }
 
 export function subscribeToAuthState(

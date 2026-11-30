@@ -47,7 +47,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof multer.MulterError) {
     const message =
       err.code === "LIMIT_FILE_SIZE"
-        ? "Image exceeds the 64 MB upload limit."
+        ? "Image exceeds the 32 MB upload limit."
         : err.message;
     res.status(400).json({ error: message, code: err.code });
     return;

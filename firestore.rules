@@ -36,6 +36,32 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidOperationLog(data, userId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'type', 'filename', 'mode', 'dimensions',
+          'payloadBytes', 'psnrDb', 'suitabilityScore', 'sha256',
+          'durationMs', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'type', 'filename', 'mode', 'dimensions',
+          'payloadBytes', 'psnrDb', 'suitabilityScore', 'sha256',
+          'durationMs', 'status', 'createdAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid &&
+        data.type is string && data.type in ['Embed', 'Extract', 'Analyze'] &&
+        data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 255 &&
+        data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 40 &&
+        data.dimensions is string && data.dimensions.size() >= 1 && data.dimensions.size() <= 40 &&
+        (data.payloadBytes == null || (data.payloadBytes is number && data.payloadBytes >= 0)) &&
+        (data.psnrDb == null || data.psnrDb is number) &&
+        (data.suitabilityScore == null || (data.suitabilityScore is number && data.suitabilityScore >= 0 && data.suitabilityScore <= 100)) &&
+        (data.sha256 == null || (data.sha256 is string && data.sha256.size() <= 128)) &&
+        data.durationMs is number && data.durationMs >= 0 &&
+        data.status is string && data.status in ['Success', 'Error'] &&
+        data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       // Strictly owner-only single-document read; never allow collection listing
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -56,6 +82,22 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email']);
 
       allow delete: if false;
+
+      match /operations/{operationId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(operationId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(operationId) &&
+          isOwner(userId) &&
+          isValidOperationLog(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(operationId) && isOwner(userId);
+      }
     }
   }
 }

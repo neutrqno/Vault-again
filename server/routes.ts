@@ -17,7 +17,7 @@ import {
   type StegoMode,
 } from "./steganography.ts";
 
-const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // 64 MB
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024; // 32 MB (matches gateway limit)
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -58,7 +58,13 @@ function parseRegionBox(raw: unknown): RegionBox | null {
 }
 
 function parseEncodeMode(raw: unknown): StegoMode {
-  if (raw === "lsb" || raw === "recommended" || raw === "manual" || raw === "adaptive") {
+  if (
+    raw === "ai_spot" ||
+    raw === "lsb" ||
+    raw === "recommended" ||
+    raw === "manual" ||
+    raw === "adaptive"
+  ) {
     return raw;
   }
   return "adaptive";
@@ -66,6 +72,7 @@ function parseEncodeMode(raw: unknown): StegoMode {
 
 function parseDecodeMode(raw: unknown): DecodeMode {
   if (
+    raw === "ai_spot" ||
     raw === "adaptive" ||
     raw === "recommended" ||
     raw === "manual" ||

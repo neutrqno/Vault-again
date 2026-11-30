@@ -1,4 +1,4 @@
-export type StegoMode = "adaptive" | "recommended" | "manual" | "lsb";
+export type StegoMode = "ai_spot" | "adaptive" | "recommended" | "manual" | "lsb";
 export type DecodeMode = "auto" | StegoMode;
 export type CellClassification = "REC" | "LOW" | "AVOID";
 
@@ -7,6 +7,41 @@ export interface RegionBox {
   y: number;
   width: number;
   height: number;
+}
+
+export interface AiSpotCandidate {
+  locationLabel: string;
+  box: RegionBox;
+  cellIds: string[];
+  suitabilityScore: number;
+  safeCapacityBytes: number;
+}
+
+export interface AiSpotRecommendation {
+  locationLabel: string;
+  reason: string;
+  box: RegionBox;
+  cellIds: string[];
+  suitabilityScore: number;
+  safeCapacityBytes: number;
+  alternatives: AiSpotCandidate[];
+}
+
+export function formatStegoModeLabel(mode: string): string {
+  switch (mode) {
+    case "ai_spot":
+      return "AI Recommended Spot";
+    case "adaptive":
+      return "Smart Full Image";
+    case "recommended":
+      return "Textured Areas";
+    case "manual":
+      return "Custom Box";
+    case "lsb":
+      return "Standard LSB";
+    default:
+      return mode;
+  }
 }
 
 export interface SpatialCell {
@@ -112,6 +147,7 @@ export interface EncodeMetrics {
 export interface EncodeResult {
   stegoImageDataUrl: string;
   diffMapDataUrl: string;
+  lsbMapDataUrl: string;
   sha256: string;
   payloadSha256: string;
   metrics: EncodeMetrics;
@@ -156,7 +192,9 @@ export interface InspectResult {
     embeddedBytes: number | null;
   };
   spatialGrid: SpatialCell[];
+  aiRecommendation: AiSpotRecommendation;
   textureMapDataUrl: string;
+  lsbMapDataUrl: string;
   durationMs: number;
 }
 
@@ -190,9 +228,10 @@ const API_BASE_URL = resolveApiBaseUrl();
 async function fetchWithRetry(
   url: string,
   init?: RequestInit,
-  maxRetries = 2
+  maxRetries = 3
 ): Promise<Response> {
   let lastError: unknown;
+  const delays = [500, 1200, 2400];
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const response = await fetch(url, init);
@@ -200,14 +239,14 @@ async function fetchWithRetry(
         (response.status === 502 || response.status === 503 || response.status === 504) &&
         attempt < maxRetries
       ) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, delays[attempt] ?? 2400));
         continue;
       }
       return response;
     } catch (err) {
       lastError = err;
       if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, delays[attempt] ?? 2400));
         continue;
       }
     }
@@ -224,6 +263,13 @@ async function fetchWithRetry(
 }
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
+  if (response.status === 413) {
+    throw new ApiError(
+      "Image exceeds the 32 MB upload limit. Please choose a smaller lossless PNG, BMP, or TIFF.",
+      413,
+      "PAYLOAD_TOO_LARGE"
+    );
+  }
   const text = await response.text();
   let data: Record<string, unknown> = {};
   if (text) {

@@ -18,6 +18,8 @@ import {
   type AuthUser,
 } from "../services/authService";
 
+import firebaseConfig from "../../../firebase-applet-config.json";
+
 interface RegisterScreenProps {
   apiOnline?: boolean;
   onSuccess: (user: AuthUser) => void;
@@ -25,8 +27,7 @@ interface RegisterScreenProps {
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const FIREBASE_PROVIDERS_URL =
-  "https://console.firebase.google.com/project/chromatic-optics-9bpf3/authentication/providers";
+const FIREBASE_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
 function computePasswordStrength(pw: string): {
   label: string;

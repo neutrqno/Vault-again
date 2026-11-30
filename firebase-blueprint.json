@@ -27,12 +27,93 @@
         }
       },
       "required": ["uid", "displayName", "email", "createdAt"]
+    },
+    "OperationLog": {
+      "title": "OperationLog",
+      "description": "Non-sensitive steganography operation telemetry isolated to the authenticated account owner. Never stores secrets or passkeys.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Embed", "Extract", "Analyze"]
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "dimensions": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "payloadBytes": {
+          "type": "number"
+        },
+        "psnrDb": {
+          "type": "number"
+        },
+        "suitabilityScore": {
+          "type": "number"
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "durationMs": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Success", "Error"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "type",
+        "filename",
+        "mode",
+        "dimensions",
+        "payloadBytes",
+        "psnrDb",
+        "suitabilityScore",
+        "sha256",
+        "durationMs",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "Owner-only user profile document; strictly isolated from all other users."
+    },
+    "/users/{userId}/operations/{operationId}": {
+      "schema": { "$ref": "#/entities/OperationLog" },
+      "description": "Owner-only non-sensitive operation audit telemetry; immutable after creation."
     }
   }
 }

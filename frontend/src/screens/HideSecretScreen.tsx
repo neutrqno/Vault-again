@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Eye,
   EyeOff,
+  ImagePlus,
+  KeyRound,
+  Loader2,
   Lock,
-  Shield,
+  Sparkles,
   Unlock,
+  X,
 } from "lucide-react";
 import {
   encodeStegoImage,
@@ -17,10 +23,14 @@ import {
   type StegoMode,
 } from "../api/client";
 import { formatBytes, validateLosslessFile } from "../components/ImageDropzone";
+import { NormalVsLsbViewer } from "../components/NormalVsLsbViewer";
+import { buildConfidentialFileEnvelope } from "../utils/formatHuman";
 
 interface HideSecretScreenProps {
   coverFile: File | null;
   analysisResult: InspectResult | null;
+  isAnalyzing?: boolean;
+  analysisError?: string | null;
   selectedMode: StegoMode;
   regionBox: RegionBox | null;
   onChangeCoverFile: (file: File | null) => void;
@@ -54,14 +64,105 @@ function evaluatePassphraseStrength(pw: string): {
     return { label: "Fair", segments: 2, entropyBits, tone: "fair" };
   }
   if (entropyBits < 76) {
-    return { label: "Moderate", segments: 3, entropyBits, tone: "fair" };
+    return { label: "Good", segments: 3, entropyBits, tone: "fair" };
   }
   return { label: "Strong", segments: 4, entropyBits, tone: "strong" };
+}
+
+function generateStrongPasskey(length = 20): string {
+  const charset =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*-_";
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => charset[b % charset.length]).join("");
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function compressSecretImageToBudget(
+  file: File,
+  maxBinaryBytes: number
+): Promise<{ filename: string; mime: string; base64: string; previewUrl: string; byteSize: number }> {
+  const rawBuffer = await file.arrayBuffer();
+  const rawB64 = arrayBufferToBase64(rawBuffer);
+  // 4/3 base64 expansion check: if raw fits already, keep exact original bytes
+  if (rawB64.length + 120 <= maxBinaryBytes) {
+    return {
+      filename: file.name,
+      mime: file.type || "image/png",
+      base64: rawB64,
+      previewUrl: URL.createObjectURL(file),
+      byteSize: rawB64.length,
+    };
+  }
+
+  // Fit inside capacity by resizing cleanly with canvas (preserving readability)
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    const url = URL.createObjectURL(file);
+    el.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(el);
+    };
+    el.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Could not read attached confidential image."));
+    };
+    el.src = url;
+  });
+
+  const targetBytes = Math.max(4000, maxBinaryBytes - 200);
+  const scales = [1, 0.75, 0.55, 0.4, 0.28, 0.18];
+  const qualities = [0.85, 0.7, 0.52, 0.36];
+
+  for (const scale of scales) {
+    const w = Math.max(32, Math.round(img.naturalWidth * scale));
+    const h = Math.max(32, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    for (const q of qualities) {
+      const dataUrl = canvas.toDataURL("image/webp", q);
+      const b64 = dataUrl.split(",")[1] ?? "";
+      if (b64.length > 0 && b64.length <= targetBytes) {
+        return {
+          filename: file.name.replace(/\.[^.]+$/, "") + ".webp",
+          mime: "image/webp",
+          base64: b64,
+          previewUrl: dataUrl,
+          byteSize: b64.length,
+        };
+      }
+    }
+  }
+
+  // Fallback return smallest attempt
+  return {
+    filename: file.name,
+    mime: file.type || "image/png",
+    base64: rawB64,
+    previewUrl: URL.createObjectURL(file),
+    byteSize: rawB64.length,
+  };
 }
 
 export function HideSecretScreen({
   coverFile,
   analysisResult,
+  isAnalyzing = false,
+  analysisError = null,
   selectedMode,
   regionBox,
   onChangeCoverFile,
@@ -73,23 +174,37 @@ export function HideSecretScreen({
   onLoadSample,
 }: HideSecretScreenProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const secretImageInputRef = useRef<HTMLInputElement | null>(null);
+
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
 
+  const [secretKind, setSecretKind] = useState<"text" | "image">("text");
   const [message, setMessage] = useState("");
+  const [secretImageAttachment, setSecretImageAttachment] = useState<{
+    filename: string;
+    mime: string;
+    base64: string;
+    previewUrl: string;
+    byteSize: number;
+  } | null>(null);
+  const [attachingImage, setAttachingImage] = useState(false);
+
   const [encryptEnabled, setEncryptEnabled] = useState(true);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [copiedPasskey, setCopiedPasskey] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [encodeResult, setEncodeResult] = useState<EncodeResult | null>(null);
-  const [outputView, setOutputView] = useState<"stego" | "diff">("stego");
   const [copiedSha, setCopiedSha] = useState(false);
 
   useEffect(() => {
+    setEncodeResult(null);
+    setSubmitError(null);
     if (!coverFile) {
       setPreviewUrl(null);
       return;
@@ -101,8 +216,10 @@ export function HideSecretScreen({
 
   const imgW = analysisResult?.imageInfo.width ?? 0;
   const imgH = analysisResult?.imageInfo.height ?? 0;
+  const aiRec = analysisResult?.aiRecommendation ?? null;
 
   const effectiveBox: RegionBox | null = useMemo(() => {
+    if (selectedMode === "ai_spot" && aiRec) return aiRec.box;
     if (selectedMode !== "manual") return null;
     if (regionBox) return regionBox;
     if (imgW > 0 && imgH > 0) {
@@ -114,10 +231,13 @@ export function HideSecretScreen({
       };
     }
     return null;
-  }, [selectedMode, regionBox, imgW, imgH]);
+  }, [selectedMode, aiRec, regionBox, imgW, imgH]);
 
   const availableCapacityBytes = useMemo(() => {
     if (!analysisResult) return 0;
+    if (selectedMode === "ai_spot" && aiRec) {
+      return Math.max(0, Math.floor((aiRec.box.width * aiRec.box.height * 3) / 8) - 9);
+    }
     if (selectedMode === "recommended") {
       return analysisResult.recommendedCapacityBytes;
     }
@@ -128,11 +248,23 @@ export function HideSecretScreen({
       );
     }
     return analysisResult.imageInfo.capacityBytes;
-  }, [analysisResult, selectedMode, effectiveBox]);
+  }, [analysisResult, selectedMode, aiRec, effectiveBox]);
+
+  const serializedPayload = useMemo(() => {
+    if (secretKind === "image" && secretImageAttachment) {
+      return buildConfidentialFileEnvelope({
+        filename: secretImageAttachment.filename,
+        mime: secretImageAttachment.mime,
+        base64Data: secretImageAttachment.base64,
+        note: message,
+      });
+    }
+    return message;
+  }, [secretKind, secretImageAttachment, message]);
 
   const messageBytes = useMemo(
-    () => new TextEncoder().encode(message).length,
-    [message]
+    () => new TextEncoder().encode(serializedPayload).length,
+    [serializedPayload]
   );
 
   const totalEmbeddedBytes =
@@ -149,12 +281,12 @@ export function HideSecretScreen({
     analysisResult !== null && totalEmbeddedBytes > availableCapacityBytes;
 
   const detectabilityLabel = useMemo(() => {
-    if (totalEmbeddedBytes === 0) return "Negligible (0.00% LSB)";
-    if (isOverCapacity) return "Capacity Exceeded";
-    const pctText = `${Math.min(100, usagePct).toFixed(2)}%`;
-    if (usagePct > 65 || selectedMode === "lsb") return `Elevated (${pctText} cap)`;
-    if (usagePct > 30) return `Low (${pctText} cap)`;
-    return `Negligible (${pctText} cap)`;
+    if (totalEmbeddedBytes === 0) return "Ready (0% used)";
+    if (isOverCapacity) return "Too large for this spot";
+    const pctText = `${Math.min(100, usagePct).toFixed(1)}%`;
+    if (usagePct > 65 || selectedMode === "lsb") return `Noticeable (${pctText} used)`;
+    if (usagePct > 30) return `Very well hidden (${pctText} used)`;
+    return `Virtually invisible (${pctText} used)`;
   }, [totalEmbeddedBytes, isOverCapacity, usagePct, selectedMode]);
 
   const strength = useMemo(() => evaluatePassphraseStrength(password), [password]);
@@ -162,9 +294,16 @@ export function HideSecretScreen({
     encryptEnabled && confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleBoxField = (key: keyof RegionBox, value: string) => {
-    const num = Math.max(0, Math.floor(Number(value) || 0));
+    const raw = Math.max(0, Math.floor(Number(value) || 0));
     const current = effectiveBox ?? { x: 0, y: 0, width: 100, height: 100 };
-    onChangeRegionBox({ ...current, [key]: num });
+    const next = { ...current, [key]: raw };
+    if (imgW > 0 && imgH > 0) {
+      next.x = Math.min(Math.max(0, next.x), Math.max(0, imgW - 1));
+      next.y = Math.min(Math.max(0, next.y), Math.max(0, imgH - 1));
+      next.width = Math.min(Math.max(1, next.width), Math.max(1, imgW - next.x));
+      next.height = Math.min(Math.max(1, next.height), Math.max(1, imgH - next.y));
+    }
+    onChangeRegionBox(next);
   };
 
   const handleFileChange = (files: FileList | null) => {
@@ -180,31 +319,67 @@ export function HideSecretScreen({
     onChangeCoverFile(picked);
   };
 
+  const handleAttachSecretImage = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const picked = files[0];
+    if (!picked.type.startsWith("image/")) {
+      setSubmitError("Please choose a valid image file to hide.");
+      return;
+    }
+    setAttachingImage(true);
+    setSubmitError(null);
+    try {
+      const budget = Math.max(
+        6000,
+        (availableCapacityBytes || analysisResult?.imageInfo.capacityBytes || 120000) - 512
+      );
+      const packed = await compressSecretImageToBudget(picked, budget);
+      setSecretImageAttachment(packed);
+      setSecretKind("image");
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : "Could not prepare confidential image."
+      );
+    } finally {
+      setAttachingImage(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
 
     if (!coverFile) {
-      setSubmitError("Load a lossless cover image before embedding.");
+      setSubmitError("Choose a cover image first.");
       return;
     }
-    if (!message.trim()) {
-      setSubmitError("Enter a confidential message to embed.");
+    if (isAnalyzing || !analysisResult) {
+      setSubmitError(
+        analysisError || "Please wait for the image check to finish."
+      );
+      return;
+    }
+    if (secretKind === "image" && !secretImageAttachment) {
+      setSubmitError("Attach a confidential image or switch back to Text / Pass Keys.");
+      return;
+    }
+    if (serializedPayload.length === 0) {
+      setSubmitError("Enter your secret details or attach a confidential image to hide.");
       return;
     }
     if (encryptEnabled) {
       if (!password) {
-        setSubmitError("Enter an encryption passphrase.");
+        setSubmitError("Enter a pass key to lock your secret.");
         return;
       }
       if (password !== confirmPassword) {
-        setSubmitError("Passphrases do not match.");
+        setSubmitError("Pass keys do not match.");
         return;
       }
     }
     if (isOverCapacity) {
       setSubmitError(
-        `Payload (${totalEmbeddedBytes.toLocaleString()} B) exceeds available region capacity (${availableCapacityBytes.toLocaleString()} B).`
+        `Your secret (${formatBytes(totalEmbeddedBytes)}) is larger than this hiding spot (${formatBytes(availableCapacityBytes)}). Switch to "Smart Full Image" for more room.`
       );
       return;
     }
@@ -214,29 +389,71 @@ export function HideSecretScreen({
       const effectivePassphrase = encryptEnabled ? password : "";
       const result = await encodeStegoImage({
         file: coverFile,
-        message,
+        message: serializedPayload,
         passphrase: effectivePassphrase,
         mode: selectedMode,
         regionBox: selectedMode === "manual" ? effectiveBox : null,
       });
       setEncodeResult(result);
-      setOutputView("stego");
       onEncodeSuccess(result);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Embedding failed.");
+      setSubmitError(err instanceof Error ? err.message : "Could not hide secret.");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleDownloadPng = () => {
+  const handleDownloadPng = async () => {
     if (!encodeResult) return;
-    const link = document.createElement("a");
-    link.href = encodeResult.stegoImageDataUrl;
-    link.download = encodeResult.suggestedFilename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    try {
+      const res = await fetch(encodeResult.stegoImageDataUrl);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = encodeResult.suggestedFilename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    } catch {
+      const link = document.createElement("a");
+      link.href = encodeResult.stegoImageDataUrl;
+      link.download = encodeResult.suggestedFilename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+  };
+
+  const handleGeneratePasskey = () => {
+    const generated = generateStrongPasskey(20);
+    setEncryptEnabled(true);
+    setPassword(generated);
+    setConfirmPassword(generated);
+    setCopiedPasskey(false);
+  };
+
+  const handleCopyPasskey = async () => {
+    if (!password) return;
+    try {
+      await navigator.clipboard.writeText(password);
+      setCopiedPasskey(true);
+      window.setTimeout(() => setCopiedPasskey(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleInsertTemplate = () => {
+    const template = [
+      "TITLE: My Private Entry",
+      "USERNAME / ID: ",
+      "PASS KEY / SECRET: ",
+      "NOTES: ",
+    ].join("\n");
+    setSecretKind("text");
+    setMessage((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${template}` : template));
   };
 
   const handleCopySha = async () => {
@@ -254,21 +471,18 @@ export function HideSecretScreen({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-white/10 pb-5">
         <div className="space-y-1.5">
-          <p className="eyebrow text-blue-400">
-            04 / Cryptographic Embedding · AES-256-GCM
-          </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Hide Secret
+            Hide Secret or Confidential Image
           </h1>
           <p className="text-sm text-slate-400">
-            Encrypt and embed confidential payloads into lossless cover images
+            Lock private text, pass keys, or an image inside a normal-looking photo and compare Normal vs LSB views.
           </p>
         </div>
 
-        <div className="rounded-full border border-blue-400/25 bg-blue-500/10 px-4 py-2 flex items-center gap-2 text-xs font-medium text-blue-300 shrink-0">
-          <Shield className="w-4 h-4 text-blue-400" aria-hidden="true" />
-          <span>AES-256-GCM · scrypt Pipeline</span>
-        </div>
+        <span className="text-xs font-medium text-blue-300 inline-flex items-center gap-1.5 shrink-0">
+          <Lock className="w-4 h-4 text-blue-400" aria-hidden="true" />
+          <span>Protected by AES-256 Encryption</span>
+        </span>
       </div>
 
       <input
@@ -282,37 +496,62 @@ export function HideSecretScreen({
         }}
       />
 
+      <input
+        ref={secretImageInputRef}
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        onChange={(e) => {
+          void handleAttachSecretImage(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left column: Cover Selection + Live Capacity + Resulting Output */}
+        {/* Left column: Cover Preview (Normal vs LSB) + Capacity + Result Output */}
         <div className="lg:col-span-5 space-y-6">
-          {/* 1. Cover Image Selection & Preview */}
-          <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 shadow-lg shadow-black/25 space-y-4">
+          {/* 1. Cover Image Selection & Normal vs LSB Preview */}
+          <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-white/10 pb-3 gap-2">
-              <span className="eyebrow text-slate-200">
-                Cover Image Selection &amp; Preview
+              <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">
+                Your Cover Image
               </span>
-              <span className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/25 text-emerald-400">
-                Lossless
-              </span>
+              {coverFile && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                >
+                  Change Image
+                </button>
+              )}
             </div>
 
-            {fileError && (
+            {(fileError || analysisError) && (
               <div
                 role="alert"
-                className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+                className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
               >
-                {fileError}
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{fileError || analysisError}</span>
+              </div>
+            )}
+
+            {isAnalyzing && coverFile && (
+              <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-blue-200">
+                <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" aria-hidden="true" />
+                <span>Checking image &amp; finding AI hiding spot...</span>
               </div>
             )}
 
             {!coverFile ? (
               <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-5 text-center space-y-3">
-                <p className="text-sm text-slate-200">No lossless carrier selected</p>
+                <p className="text-sm text-slate-200">Choose a photo to hide your secret in</p>
                 <div className="flex flex-wrap justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="rounded-xl px-3.5 py-2 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shadow-sm shadow-blue-600/20"
+                    className="rounded-xl px-3.5 py-2 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
                     Upload PNG / BMP / TIFF
                   </button>
@@ -321,101 +560,70 @@ export function HideSecretScreen({
                     onClick={onLoadSample}
                     className="rounded-xl px-3.5 py-2 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25 text-xs font-semibold cursor-pointer"
                   >
-                    Use Sample Forest PNG
+                    Try Sample Photo
                   </button>
-                  <a
-                    href="/vault-forest-carrier.png"
-                    download="vault-forest-carrier.png"
-                    className="rounded-xl px-3.5 py-2 bg-[#111827] border border-white/10 text-slate-200 hover:bg-white/5 text-xs font-medium inline-flex items-center"
-                  >
-                    Download Sample PNG
-                  </a>
                   <button
                     type="button"
                     onClick={onGoToAnalysis}
                     className="rounded-xl px-3.5 py-2 bg-[#111827] border border-white/10 text-slate-200 hover:bg-white/5 text-xs font-medium cursor-pointer"
                   >
-                    Go to Analysis
+                    Analyze First
                   </button>
                 </div>
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="relative rounded-xl border border-white/10 bg-[#0B0F1A] overflow-hidden h-44">
-                  {previewUrl && (
-                    <img
-                      src={previewUrl}
-                      alt={coverFile.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  )}
-                  <div className="absolute inset-x-0 bottom-0 bg-[#0B0F1A]/85 backdrop-blur-sm border-t border-white/10 px-3 py-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono text-white truncate">
-                      {coverFile.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="rounded-lg px-2.5 py-1 text-xs font-medium bg-[#111827] border border-white/10 text-slate-200 hover:bg-white/5 whitespace-nowrap cursor-pointer shrink-0"
-                    >
-                      Change Image
-                    </button>
-                  </div>
-                </div>
+                <NormalVsLsbViewer
+                  normalSrc={previewUrl}
+                  lsbSrc={analysisResult?.lsbMapDataUrl}
+                  alt={coverFile.name}
+                  imageWidth={imgW}
+                  imageHeight={imgH}
+                  highlightBox={
+                    selectedMode === "ai_spot" && aiRec
+                      ? aiRec.box
+                      : selectedMode === "manual"
+                      ? effectiveBox
+                      : null
+                  }
+                  highlightLabel={
+                    selectedMode === "ai_spot" && aiRec
+                      ? `AI Pick: ${aiRec.locationLabel}`
+                      : "Selected Region"
+                  }
+                  compact
+                />
 
-                <div className="grid grid-cols-3 rounded-xl border border-white/10 bg-[#0B0F1A] divide-x divide-white/10 text-xs font-mono tabular-nums overflow-hidden">
-                  <div className="p-2.5">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Dimensions
-                    </span>
-                    <span className="text-white mt-0.5 block">
-                      {analysisResult
-                        ? `${analysisResult.imageInfo.width}×${analysisResult.imageInfo.height}`
-                        : "..."}
-                    </span>
-                  </div>
-                  <div className="p-2.5">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Format
-                    </span>
-                    <span className="text-slate-200 mt-0.5 block">
-                      {analysisResult?.imageInfo.format ?? "—"}
-                    </span>
-                  </div>
-                  <div className="p-2.5">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Bit Depth
-                    </span>
-                    <span className="text-slate-200 mt-0.5 block">
-                      {analysisResult
-                        ? `${analysisResult.imageInfo.bitDepth * 3}-bit RGB`
-                        : "—"}
-                    </span>
-                  </div>
+                <div className="flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
+                  <span className="font-sans text-slate-200 truncate max-w-[200px]">
+                    {coverFile.name}
+                  </span>
+                  <span>
+                    {analysisResult ? `${imgW}×${imgH} px · ${analysisResult.imageInfo.format}` : "Checking..."}
+                  </span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* 2. Live Capacity Indicator */}
+          {/* 2. Space Remaining Meter */}
           <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="eyebrow text-slate-200">Live Capacity Indicator</span>
+              <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">
+                Space Used
+              </span>
               <span
                 className={`text-xs font-mono font-semibold tabular-nums ${
                   isOverCapacity ? "text-red-400" : "text-blue-400"
                 }`}
               >
-                {analysisResult ? `${usagePct.toFixed(2)}% Used` : "—"}
+                {analysisResult ? `${usagePct.toFixed(1)}%` : "—"}
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-xs font-mono text-slate-400 tabular-nums">
-              <span>
-                Payload: {formatBytes(totalEmbeddedBytes)} /{" "}
-                {analysisResult ? formatBytes(availableCapacityBytes) : "—"} Available
-              </span>
+            <div className="text-xs font-mono text-slate-400 tabular-nums">
+              {formatBytes(totalEmbeddedBytes)} used out of{" "}
+              {analysisResult ? formatBytes(availableCapacityBytes) : "—"} available
             </div>
 
             <div className="h-2 w-full rounded-full bg-[#0B0F1A] border border-white/10 overflow-hidden">
@@ -431,93 +639,63 @@ export function HideSecretScreen({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-              <span className="text-slate-400">
-                Steganographic Detectability —{" "}
-                <strong
-                  className={
-                    isOverCapacity
-                      ? "text-red-400"
-                      : usagePct > 65 || selectedMode === "lsb"
-                      ? "text-amber-300"
-                      : "text-emerald-400"
-                  }
-                >
-                  {detectabilityLabel}
-                </strong>
-              </span>
+            <div className="text-xs text-slate-400">
+              Stealth:{" "}
+              <strong
+                className={
+                  isOverCapacity
+                    ? "text-red-400"
+                    : usagePct > 65 || selectedMode === "lsb"
+                    ? "text-amber-300"
+                    : "text-emerald-400"
+                }
+              >
+                {detectabilityLabel}
+              </strong>
             </div>
           </div>
 
-          {/* 3. Resulting Output Card (visible once embedding succeeds) */}
+          {/* 3. Output Card (once completed) */}
           {encodeResult && (
             <div
               id="output-card"
-              className="rounded-2xl border border-emerald-500/30 bg-[#111827] p-5 shadow-lg shadow-black/25 space-y-4"
+              className="rounded-2xl border border-emerald-500/30 bg-[#111827] p-5 space-y-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2
-                    className="w-4 h-4 text-emerald-400"
-                    aria-hidden="true"
-                  />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                   <span className="text-xs font-semibold text-white">
-                    Embedding Complete · SHA-256 Verified
+                    Protected Image Ready
                   </span>
                 </div>
-
-                <div className="flex items-center rounded-xl border border-white/10 bg-[#0B0F1A] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setOutputView("stego")}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
-                      outputView === "stego"
-                        ? "bg-[#3B82F6] text-white"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    Stego PNG
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOutputView("diff")}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
-                      outputView === "diff"
-                        ? "bg-[#3B82F6] text-white"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    Diff Map
-                  </button>
-                </div>
+                <span className="text-xs font-mono text-emerald-400 tabular-nums">
+                  {encodeResult.metrics.psnrDb} dB quality
+                </span>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-2">
-                <img
-                  src={
-                    outputView === "stego"
-                      ? encodeResult.stegoImageDataUrl
-                      : encodeResult.diffMapDataUrl
-                  }
-                  alt={
-                    outputView === "stego"
-                      ? "Steganographic PNG output"
-                      : "Modified pixel placement map"
-                  }
-                  referrerPolicy="no-referrer"
-                  className="w-full max-h-[220px] object-contain mx-auto rounded-lg bg-[#0B0F1A]"
-                />
-              </div>
+              <NormalVsLsbViewer
+                normalSrc={encodeResult.stegoImageDataUrl}
+                lsbSrc={encodeResult.lsbMapDataUrl}
+                extraSrc={encodeResult.diffMapDataUrl}
+                extraLabel="Changes"
+                alt="Protected stego image"
+                imageWidth={encodeResult.metrics.width}
+                imageHeight={encodeResult.metrics.height}
+                highlightBox={encodeResult.metrics.regionBox}
+                highlightLabel="Hidden Inside"
+                defaultLayer="split"
+                compact
+              />
 
               <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-3 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="eyebrow text-[10px] text-slate-400">
-                    SHA-256 Digest
+                  <span className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Verification Fingerprint (SHA-256)
                   </span>
                   <button
                     type="button"
                     onClick={handleCopySha}
-                    className="text-[11px] font-semibold text-blue-400 hover:text-blue-300 cursor-pointer"
+                    className="text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
                   >
                     {copiedSha ? "Copied" : "Copy"}
                   </button>
@@ -527,65 +705,15 @@ export function HideSecretScreen({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 rounded-xl border border-white/10 bg-[#0B0F1A] divide-x divide-y divide-white/10 font-mono tabular-nums text-xs overflow-hidden">
-                <div className="p-2.5">
-                  <span className="eyebrow text-[10px] text-slate-400 block">
-                    PSNR
-                  </span>
-                  <span className="text-white font-semibold">
-                    {encodeResult.metrics.psnrDb} dB
-                  </span>
-                </div>
-                <div className="p-2.5">
-                  <span className="eyebrow text-[10px] text-slate-400 block">
-                    MSE
-                  </span>
-                  <span className="text-white font-semibold">
-                    {encodeResult.metrics.mse}
-                  </span>
-                </div>
-                <div className="p-2.5">
-                  <span className="eyebrow text-[10px] text-slate-400 block">
-                    Pixels Modified
-                  </span>
-                  <span className="text-slate-200">
-                    {encodeResult.metrics.changedPixels.toLocaleString()} (
-                    {encodeResult.metrics.changedPixelsPercent}%)
-                  </span>
-                </div>
-                <div className="p-2.5">
-                  <span className="eyebrow text-[10px] text-slate-400 block">
-                    Duration
-                  </span>
-                  <span className="text-slate-200">
-                    {encodeResult.metrics.durationMs} ms
-                  </span>
-                </div>
-              </div>
-
-              {encodeResult.metrics.mode === "manual" && encodeResult.metrics.regionBox && (
-                <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3 text-xs text-amber-100 space-y-1">
-                  <span className="eyebrow text-[10px] text-amber-300 block">
-                    Manual Region Box Required for Reveal
-                  </span>
-                  <p className="font-mono tabular-nums text-[11px] text-amber-100">
-                    X: {encodeResult.metrics.regionBox.x}, Y:{" "}
-                    {encodeResult.metrics.regionBox.y}, W:{" "}
-                    {encodeResult.metrics.regionBox.width}, H:{" "}
-                    {encodeResult.metrics.regionBox.height}
-                  </p>
-                </div>
-              )}
-
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <button
                   id="download-btn"
                   type="button"
                   onClick={handleDownloadPng}
-                  className="flex-1 rounded-xl py-2.5 px-4 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-600/20 cursor-pointer"
+                  className="flex-1 rounded-xl py-2.5 px-4 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>Download Stego PNG</span>
+                  <span>Download Protected PNG</span>
                 </button>
                 <button
                   type="button"
@@ -598,88 +726,263 @@ export function HideSecretScreen({
                   className="flex-1 rounded-xl py-2.5 px-4 bg-violet-500/15 border border-violet-400/30 text-violet-200 hover:bg-violet-500/25 text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Unlock className="w-4 h-4" aria-hidden="true" />
-                  <span>Verify in Reveal</span>
+                  <span>Test Unlock Now</span>
                 </button>
               </div>
             </div>
           )}
         </div>
 
-        {/* Right column: Confidential Message, Passwords, Strength & Embedding Mode */}
+        {/* Right column: What to hide + Pass key + AI Spot & Mode */}
         <form
           id="embed-form"
           onSubmit={handleSubmit}
-          className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#111827] p-5 sm:p-6 shadow-lg shadow-black/25 space-y-5"
+          className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#111827] p-5 sm:p-6 space-y-5"
         >
-          {/* Confidential Message */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="secret-message" className="eyebrow text-slate-200">
-                Confidential Message
-              </label>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
-                {message.length.toLocaleString()} chars ·{" "}
-                {(messageBytes / 1024).toFixed(2)} KB
-              </span>
-            </div>
-            <textarea
-              id="secret-message"
-              rows={6}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="Enter confidential directive, passphrase, or payload to encrypt and hide..."
-              className="auth-input w-full rounded-xl bg-[#0B0F1A] border border-white/10 px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 resize-y transition-all"
-            />
-          </div>
-
-          {/* Encryption Toggle + Passwords + 4-Segment Passphrase Entropy */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0B0F1A] px-3.5 py-3">
-              <div>
-                <span className="eyebrow text-slate-200 block">
-                  AES-256-GCM Encryption
-                </span>
-                <span className="text-xs text-slate-400">
-                  {encryptEnabled
-                    ? "Derives 256-bit key via scrypt (N=16384, r=8, p=1) + 128-bit tag"
-                    : "Embeds raw UTF-8 payload without passphrase protection"}
-                </span>
+          {/* AI Recommended Spot Callout */}
+          {aiRec && (
+            <div className="rounded-xl border border-lime-400/30 bg-[#0B0F1A] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-lime-300">
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>AI Spot Recommendation: {aiRec.locationLabel}</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {aiRec.reason} (Holds up to {formatBytes(aiRec.safeCapacityBytes)})
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setEncryptEnabled((prev) => !prev)}
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
-                  encryptEnabled
-                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
-                    : "bg-[#111827] border-white/10 text-slate-400"
+                onClick={() => {
+                  onChangeMode("ai_spot");
+                  onChangeRegionBox(aiRec.box);
+                }}
+                className={`rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  selectedMode === "ai_spot"
+                    ? "bg-lime-400 text-slate-950"
+                    : "bg-lime-400/15 border border-lime-400/40 text-lime-300 hover:bg-lime-400/25"
                 }`}
               >
-                {encryptEnabled ? "Enabled" : "Disabled"}
+                {selectedMode === "ai_spot" ? "Using AI Spot" : "Use AI Spot"}
               </button>
+            </div>
+          )}
+
+          {/* Secret Content Switcher: Text/Keys OR Confidential Image */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">
+                What Do You Want to Hide?
+              </span>
+
+              <div className="inline-flex items-center rounded-xl border border-white/10 bg-[#0B0F1A] p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSecretKind("text")}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    secretKind === "text"
+                      ? "bg-[#3B82F6] text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Text / Pass Keys
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSecretKind("image");
+                    if (!secretImageAttachment) {
+                      secretImageInputRef.current?.click();
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    secretKind === "image"
+                      ? "bg-[#3B82F6] text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Confidential Image
+                </button>
+              </div>
+            </div>
+
+            {secretKind === "image" && (
+              <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-4 space-y-3">
+                {attachingImage ? (
+                  <div className="flex items-center gap-2 text-xs text-blue-300">
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Preparing your confidential image to fit inside the cover...</span>
+                  </div>
+                ) : secretImageAttachment ? (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={secretImageAttachment.previewUrl}
+                        alt={secretImageAttachment.filename}
+                        referrerPolicy="no-referrer"
+                        className="w-14 h-14 rounded-lg object-cover border border-white/10 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">
+                          {secretImageAttachment.filename}
+                        </p>
+                        <p className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                          Ready to hide · {formatBytes(secretImageAttachment.byteSize)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => secretImageInputRef.current?.click()}
+                        className="rounded-lg px-2.5 py-1 text-xs border border-white/10 text-slate-200 hover:bg-white/5 cursor-pointer"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Remove attached image"
+                        onClick={() => {
+                          setSecretImageAttachment(null);
+                          setSecretKind("text");
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => secretImageInputRef.current?.click()}
+                    className="w-full rounded-xl border border-dashed border-white/20 hover:border-blue-400/60 py-5 px-4 flex flex-col items-center gap-2 text-center cursor-pointer transition-colors"
+                  >
+                    <ImagePlus className="w-5 h-5 text-blue-400" aria-hidden="true" />
+                    <span className="text-xs font-medium text-white">
+                      Click to choose the confidential image you want to hide
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Automatically sized to fit safely inside your cover photo
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="secret-message" className="text-xs font-medium text-slate-300">
+                  {secretKind === "image"
+                    ? "Optional Private Note With Image"
+                    : "Secret Message, Details, or Pass Keys"}
+                </label>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleInsertTemplate}
+                    className="text-[11px] font-medium text-blue-400 hover:text-blue-300 cursor-pointer"
+                  >
+                    + Insert Pass-Key Template
+                  </button>
+                  <span className="text-xs font-mono text-slate-400 tabular-nums">
+                    {formatBytes(messageBytes)}
+                  </span>
+                </div>
+              </div>
+              <textarea
+                id="secret-message"
+                rows={secretKind === "image" ? 3 : 5}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder={
+                  secretKind === "image"
+                    ? "Optional note or pass key to attach alongside the hidden image..."
+                    : "Write or paste any confidential details, pass keys, recovery codes, or private notes..."
+                }
+                className="auth-input w-full rounded-xl bg-[#0B0F1A] border border-white/10 px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 resize-y transition-all"
+              />
+            </div>
+          </div>
+
+          {/* Pass Key Lock */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0B0F1A] px-3.5 py-3">
+              <div>
+                <span className="text-xs font-semibold text-white block">
+                  Lock With a Pass Key
+                </span>
+                <span className="text-xs text-slate-400">
+                  {encryptEnabled
+                    ? "Only someone with this exact pass key can unlock and read your secret."
+                    : "Warning: anyone who extracts the data can read it without a pass key."}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {encryptEnabled && (
+                  <button
+                    type="button"
+                    onClick={handleGeneratePasskey}
+                    className="rounded-lg px-2.5 py-1 text-[11px] font-medium bg-blue-500/15 border border-blue-400/30 text-blue-300 hover:bg-blue-500/25 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
+                    <span>Generate Pass Key</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEncryptEnabled((prev) => !prev)}
+                  className={`rounded-lg px-3 py-1 text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    encryptEnabled
+                      ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                      : "bg-[#111827] border-white/10 text-slate-400"
+                  }`}
+                >
+                  {encryptEnabled ? "Locked" : "Unlocked"}
+                </button>
+              </div>
             </div>
 
             {encryptEnabled && (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor="embed-password"
-                      className="block text-xs font-medium text-slate-300"
-                    >
-                      Encryption Password
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="embed-password" className="block text-xs font-medium text-slate-300">
+                        Pass Key
+                      </label>
+                      {password && (
+                        <button
+                          type="button"
+                          onClick={handleCopyPasskey}
+                          className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+                        >
+                          {copiedPasskey ? (
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>{copiedPasskey ? "Copied" : "Copy Key"}</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="relative">
+                      <KeyRound
+                        className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
                       <input
                         id="embed-password"
                         type={showPassword ? "text" : "password"}
+                        autoComplete="new-password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Enter AES-256-GCM passphrase"
-                        className="auth-input w-full rounded-xl bg-[#0B0F1A] border border-white/10 px-3.5 py-2.5 pr-10 text-sm text-white placeholder:text-slate-500 transition-all"
+                        placeholder="Create a secret pass key"
+                        className="auth-input w-full rounded-xl bg-[#0B0F1A] border border-white/10 pl-9 pr-10 py-2.5 text-sm text-white placeholder:text-slate-500 transition-all"
                       />
                       <button
                         type="button"
-                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-label={showPassword ? "Hide pass key" : "Show pass key"}
                         onClick={() => setShowPassword((prev) => !prev)}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
                       >
@@ -697,7 +1000,7 @@ export function HideSecretScreen({
                       htmlFor="embed-confirm-password"
                       className="block text-xs font-medium text-slate-300"
                     >
-                      Confirm Password
+                      Confirm Pass Key
                     </label>
                     <div className="relative">
                       <input
@@ -705,19 +1008,15 @@ export function HideSecretScreen({
                         type={showConfirmPassword ? "text" : "password"}
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Re-enter passphrase"
+                        placeholder="Type pass key again"
                         className={`auth-input w-full rounded-xl bg-[#0B0F1A] border px-3.5 py-2.5 pr-10 text-sm text-white placeholder:text-slate-500 transition-all ${
-                          passwordsMismatch
-                            ? "border-red-500/70"
-                            : "border-white/10"
+                          passwordsMismatch ? "border-red-500/70" : "border-white/10"
                         }`}
                       />
                       <button
                         type="button"
                         aria-label={
-                          showConfirmPassword
-                            ? "Hide confirmation"
-                            : "Show confirmation"
+                          showConfirmPassword ? "Hide confirmation" : "Show confirmation"
                         }
                         onClick={() => setShowConfirmPassword((prev) => !prev)}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
@@ -732,14 +1031,12 @@ export function HideSecretScreen({
                   </div>
                 </div>
 
-                {/* 4-Segment Passphrase Entropy Bar */}
+                {/* Simple Pass Key Strength Meter */}
                 <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="eyebrow text-[10px] text-slate-400">
-                      Passphrase Entropy
-                    </span>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-400">Pass Key Strength</span>
                     <span
-                      className={`text-xs font-mono tabular-nums ${
+                      className={`font-medium ${
                         strength.tone === "strong"
                           ? "text-emerald-400"
                           : strength.tone === "fair"
@@ -747,7 +1044,7 @@ export function HideSecretScreen({
                           : "text-slate-400"
                       }`}
                     >
-                      {strength.label} · {strength.entropyBits} bits
+                      {strength.label}
                     </span>
                   </div>
                   <div className="grid grid-cols-4 gap-1.5">
@@ -767,57 +1064,46 @@ export function HideSecretScreen({
                     ))}
                   </div>
                   {passwordsMismatch && (
-                    <p className="text-xs text-red-400">Passphrases do not match.</p>
+                    <p className="text-xs text-red-400">Pass keys do not match.</p>
                   )}
                 </div>
               </div>
             )}
           </div>
 
-          {/* Embedding Mode */}
+          {/* Placement Method */}
           <div className="space-y-2">
-            <span className="eyebrow text-slate-400 block">Embedding Mode</span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400 block">
+              Where to Hide Inside Image
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {(
                 [
-                  {
-                    id: "adaptive",
-                    label: "Adaptive",
-                    desc: "Full-frame texture ranking",
-                  },
-                  {
-                    id: "recommended",
-                    label: "Recommended",
-                    desc: "REC spatial cells only",
-                  },
-                  {
-                    id: "manual",
-                    label: "Manual Region",
-                    desc: "Custom bounding box",
-                  },
-                  {
-                    id: "lsb",
-                    label: "Sequential LSB",
-                    desc: "Linear pixel scan",
-                  },
+                  { id: "ai_spot", label: "AI Best Spot", desc: "Auto best zone" },
+                  { id: "adaptive", label: "Smart Full", desc: "Whole image" },
+                  { id: "recommended", label: "Textured", desc: "Detailed zones" },
+                  { id: "manual", label: "Custom Box", desc: "Set X / Y" },
+                  { id: "lsb", label: "Simple LSB", desc: "Standard scan" },
                 ] as const
               ).map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => onChangeMode(m.id)}
-                  className={`rounded-xl text-left p-3 border transition-colors cursor-pointer ${
+                  className={`rounded-xl text-left p-2.5 border transition-colors cursor-pointer ${
                     selectedMode === m.id
-                      ? m.id === "manual"
+                      ? m.id === "ai_spot"
+                        ? "bg-lime-400/15 border-lime-400/60 text-white"
+                        : m.id === "manual"
                         ? "bg-violet-500/15 border-violet-400/50 text-white"
                         : "bg-blue-500/15 border-blue-400/50 text-white"
                       : "bg-[#0B0F1A] border-white/10 hover:bg-white/5"
                   }`}
                 >
-                  <span className="text-xs font-semibold text-white block">
+                  <span className="text-xs font-semibold text-white block whitespace-nowrap truncate">
                     {m.label}
                   </span>
-                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                  <span className="text-[11px] text-slate-400 block mt-0.5 truncate">
                     {m.desc}
                   </span>
                 </button>
@@ -825,26 +1111,22 @@ export function HideSecretScreen({
             </div>
           </div>
 
-          {/* Manual Region Coordinates */}
+          {/* Custom Box Coordinates */}
           {selectedMode === "manual" && effectiveBox && (
             <div className="rounded-xl border border-violet-400/30 bg-[#0B0F1A] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="eyebrow text-[10px] text-violet-300">
-                  Manual Region Coordinates (px)
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-violet-300">
+                  Custom Box Area (px)
                 </span>
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                  Supply exact coordinates in Reveal Secret
+                <span className="text-[11px] text-slate-400">
+                  Save these 4 numbers to unlock later
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {(["x", "y", "width", "height"] as const).map((field) => (
                   <label key={field} className="block space-y-1">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      {field === "x"
-                        ? "X Offset"
-                        : field === "y"
-                        ? "Y Offset"
-                        : field}
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                      {field === "x" ? "X" : field === "y" ? "Y" : field}
                     </span>
                     <input
                       type="number"
@@ -858,6 +1140,22 @@ export function HideSecretScreen({
               </div>
             </div>
           )}
+
+          {selectedMode === "recommended" &&
+            analysisResult &&
+            analysisResult.recommendedCapacityBytes === 0 && (
+              <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                This image is too smooth for Textured Areas only. Switch to{" "}
+                <button
+                  type="button"
+                  onClick={() => onChangeMode("ai_spot")}
+                  className="underline font-semibold text-amber-100 cursor-pointer"
+                >
+                  AI Best Spot
+                </button>{" "}
+                or Smart Full instead.
+              </div>
+            )}
 
           {submitError && (
             <div
@@ -875,16 +1173,24 @@ export function HideSecretScreen({
           <button
             id="encrypt-btn"
             type="submit"
-            disabled={submitting || !coverFile || isOverCapacity}
-            className="w-full rounded-xl py-3 px-5 bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 cursor-pointer"
+            disabled={
+              submitting ||
+              !coverFile ||
+              isAnalyzing ||
+              !analysisResult ||
+              isOverCapacity
+            }
+            className="w-full rounded-xl py-3 px-5 bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <Lock className="w-4 h-4" aria-hidden="true" />
             <span>
               {submitting
-                ? "Encrypting & Embedding Payload..."
+                ? "Locking & Hiding Inside Image..."
+                : isAnalyzing
+                ? "Checking Image..."
                 : encryptEnabled
-                ? "Encrypt & Embed Secret"
-                : "Embed Plaintext Secret"}
+                ? "Hide & Lock Secret Inside Image"
+                : "Hide Secret Inside Image"}
             </span>
           </button>
         </form>

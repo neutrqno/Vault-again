@@ -10,6 +10,7 @@ import {
 import {
   ChevronDown,
   Grid3X3,
+  History,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -26,8 +27,10 @@ import {
   fetchDiagnostics,
   fetchHealth,
   fetchOperations,
+  formatStegoModeLabel,
   inspectImageFile,
   type AggregateStats,
+  type DecodeResult,
   type DiagnosticsResult,
   type EncodeResult,
   type InspectResult,
@@ -39,6 +42,7 @@ import { createSampleCoverFile } from "./components/ImageDropzone";
 import { DashboardScreen, type ScreenId } from "./screens/DashboardScreen";
 import { ForgotPasswordScreen } from "./screens/ForgotPasswordScreen";
 import { HideSecretScreen } from "./screens/HideSecretScreen";
+import { HistoryScreen } from "./screens/HistoryScreen";
 import { ImageAnalysisScreen } from "./screens/ImageAnalysisScreen";
 import { LoginScreen } from "./screens/LoginScreen";
 import { RegisterScreen } from "./screens/RegisterScreen";
@@ -49,10 +53,16 @@ import {
   SmartRegionSelectionScreen,
 } from "./screens/SmartRegionSelectionScreen";
 import {
+  ensureCurrentUserDoc,
   logout,
   subscribeToAuthState,
   type AuthUser,
 } from "./services/authService";
+import {
+  clearUserOperations,
+  recordUserOperation,
+  subscribeUserOperations,
+} from "./services/operationsStore";
 
 type AuthPath = "/login" | "/register" | "/forgot-password";
 
@@ -65,16 +75,17 @@ const NAV_ITEMS: Array<{
   icon: LucideIcon;
 }> = [
   { id: "dashboard", path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "history", path: "/history", label: "History", icon: History },
   {
     id: "image-analysis",
     path: "/image-analysis",
-    label: "Image Analysis",
+    label: "Analyze Image",
     icon: ScanSearch,
   },
   {
     id: "smart-region-selection",
     path: "/smart-region-selection",
-    label: "Smart Region Selection",
+    label: "AI Hiding Spot",
     icon: Grid3X3,
   },
   { id: "hide-secret", path: "/hide-secret", label: "Hide Secret", icon: Lock },
@@ -87,7 +98,7 @@ const NAV_ITEMS: Array<{
   {
     id: "settings-about",
     path: "/settings-about",
-    label: "Settings / About",
+    label: "How It Works",
     icon: SlidersHorizontal,
   },
 ];
@@ -192,7 +203,7 @@ export function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
-  const [selectedMode, setSelectedMode] = useState<StegoMode>("adaptive");
+  const [selectedMode, setSelectedMode] = useState<StegoMode>("ai_spot");
   const [manualCellIndices, setManualCellIndices] = useState<number[]>([]);
   const [regionBox, setRegionBox] = useState<RegionBox | null>(null);
 
@@ -200,6 +211,7 @@ export function App() {
   const [revealSeedFile, setRevealSeedFile] = useState<File | null>(null);
   const [revealSeedPassword, setRevealSeedPassword] = useState("");
   const [revealSeedBox, setRevealSeedBox] = useState<RegionBox | null>(null);
+  const [revealSeedKey, setRevealSeedKey] = useState(0);
 
   const navigatePath = useCallback((nextPath: string, replace = false) => {
     const clean = normalizePath(nextPath);
@@ -335,30 +347,90 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => {
-    let mounted = true;
-    fetchHealth()
-      .then((res) => {
-        if (mounted) setApiHealth(res.status === "ok" ? "ok" : "offline");
-      })
-      .catch(() => {
-        if (mounted) setApiHealth("offline");
-      });
-
-    fetchDiagnostics()
-      .then(({ diagnostics: diag, roundTripMs }) => {
-        if (mounted) {
+  const markApiOnline = useCallback(() => {
+    setApiHealth("ok");
+    if (!diagnostics) {
+      fetchDiagnostics()
+        .then(({ diagnostics: diag, roundTripMs }) => {
           setDiagnostics(diag);
           setDiagRoundTripMs(roundTripMs);
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }
+  }, [diagnostics]);
 
-    refreshOperations();
+  useEffect(() => {
+    let mounted = true;
+    const probeBackend = () => {
+      fetchHealth()
+        .then((res) => {
+          if (mounted) setApiHealth(res.status === "ok" ? "ok" : "offline");
+        })
+        .catch(() => {
+          if (mounted) setApiHealth("offline");
+        });
+
+      fetchDiagnostics()
+        .then(({ diagnostics: diag, roundTripMs }) => {
+          if (mounted) {
+            setDiagnostics(diag);
+            setDiagRoundTripMs(roundTripMs);
+            setApiHealth("ok");
+          }
+        })
+        .catch(() => {});
+    };
+
+    probeBackend();
+
+    const intervalId = window.setInterval(() => {
+      if (apiHealth !== "ok") {
+        probeBackend();
+      }
+    }, 15000);
+
     return () => {
       mounted = false;
+      window.clearInterval(intervalId);
     };
-  }, [refreshOperations]);
+  }, [apiHealth]);
+
+  // Subscribe to Firestore operations history once Firebase Auth is ready
+  useEffect(() => {
+    if (!authReady) return;
+    if (!authUser) {
+      setOperations([]);
+      setStats({
+        totalOperations: 0,
+        embedCount: 0,
+        extractCount: 0,
+        analyzeCount: 0,
+        averageSuitability: null,
+        meanPsnrDb: null,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    let unsubOps: (() => void) | null = null;
+
+    void ensureCurrentUserDoc()
+      .catch(() => {
+        // Non-fatal: operations subscription handles rule/doc checks
+      })
+      .finally(() => {
+        if (cancelled) return;
+        unsubOps = subscribeUserOperations(authUser.uid, (ops, nextStats) => {
+          setOperations(ops);
+          setStats(nextStats);
+        });
+      });
+
+    return () => {
+      cancelled = true;
+      if (unsubOps) unsubOps();
+    };
+  }, [authReady, authUser]);
 
   const runAnalysisForFile = useCallback(
     async (file: File | null) => {
@@ -374,6 +446,7 @@ export function App() {
       setIsAnalyzing(true);
       try {
         const res = await inspectImageFile(file);
+        markApiOnline();
         setAnalysisResult(res);
         const recIndices = res.spatialGrid
           .filter((c) => c.classification === "REC")
@@ -382,9 +455,26 @@ export function App() {
         setRegionBox(
           selectedMode === "manual"
             ? computeBoundingBoxForCells(res.spatialGrid, recIndices)
+            : selectedMode === "ai_spot"
+            ? res.aiRecommendation.box
             : null
         );
-        await refreshOperations();
+        if (authUser) {
+          void recordUserOperation(authUser.uid, {
+            type: "Analyze",
+            filename: file.name,
+            mode: selectedMode,
+            dimensions: `${res.imageInfo.width}x${res.imageInfo.height}`,
+            payloadBytes: res.recommendedCapacityBytes,
+            psnrDb: null,
+            suitabilityScore: res.meanSuitabilityScore,
+            sha256: res.sha256,
+            durationMs: res.durationMs,
+            status: "Success",
+          }).catch(() => {});
+        } else {
+          await refreshOperations();
+        }
       } catch (err) {
         setAnalysisResult(null);
         setAnalysisError(
@@ -394,7 +484,7 @@ export function App() {
         setIsAnalyzing(false);
       }
     },
-    [refreshOperations, selectedMode]
+    [authUser, markApiOnline, refreshOperations, selectedMode]
   );
 
   const handleResetSample = useCallback(async () => {
@@ -410,9 +500,14 @@ export function App() {
 
   const handleClearHistory = async () => {
     try {
+      if (authUser) {
+        await clearUserOperations(authUser.uid);
+      }
       const data = await clearOperationsHistory();
-      setOperations(data.operations);
-      setStats(data.stats);
+      if (!authUser) {
+        setOperations(data.operations);
+        setStats(data.stats);
+      }
     } catch {
       // Ignore
     }
@@ -428,7 +523,8 @@ export function App() {
     );
     setRevealSeedFile(file);
     setRevealSeedPassword(passphrase);
-    setRevealSeedBox(result.metrics.regionBox);
+    setRevealSeedBox(result.metrics.mode === "manual" ? result.metrics.regionBox : null);
+    setRevealSeedKey((prev) => prev + 1);
     navigateScreen("reveal-secret");
   };
 
@@ -511,8 +607,8 @@ export function App() {
                   <span className="block text-base font-bold tracking-tight text-white leading-none">
                     VAULT
                   </span>
-                  <span className="block text-[9px] font-semibold uppercase tracking-[0.18em] text-blue-400 mt-1">
-                    Intelligent Steganography
+                  <span className="block text-[10px] font-medium text-blue-400 mt-1">
+                    Private Image Hiding
                   </span>
                 </div>
               </div>
@@ -532,7 +628,7 @@ export function App() {
                     onClick={() => navigateScreen(item.id)}
                     className={`w-full px-3 py-2.5 rounded-xl text-left text-xs sm:text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap ${
                       isActive
-                        ? "bg-[#3B82F6] text-white shadow-lg shadow-blue-600/20"
+                        ? "bg-[#3B82F6] text-white"
                         : "text-slate-400 hover:text-white hover:bg-white/5"
                     }`}
                   >
@@ -549,11 +645,11 @@ export function App() {
             </nav>
           </div>
 
-          {/* Active Carrier & Engine Pill in Sidebar Footer */}
+          {/* Selected Image & Status in Sidebar Footer */}
           <div className="hidden lg:block p-4 space-y-3 border-t border-white/10">
             <div className="rounded-xl bg-[#111827] border border-white/10 p-3.5 space-y-1 text-xs font-mono tabular-nums">
-              <span className="eyebrow text-[10px] text-slate-400 block">
-                Active Carrier
+              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-sans">
+                Selected Image
               </span>
               {coverFile && analysisResult ? (
                 <>
@@ -564,22 +660,16 @@ export function App() {
                     {analysisResult.imageInfo.width}×{analysisResult.imageInfo.height} ·{" "}
                     {analysisResult.imageInfo.format}
                   </p>
-                  <p className="text-blue-400">Mode: {selectedMode.toUpperCase()}</p>
+                  <p className="font-sans text-blue-400">
+                    {formatStegoModeLabel(selectedMode)}
+                  </p>
                 </>
               ) : (
-                <p className="font-sans text-xs text-slate-500">None loaded</p>
+                <p className="font-sans text-xs text-slate-500">No image selected</p>
               )}
             </div>
 
-            <div
-              className={`inline-flex w-full items-center gap-2 rounded-full px-3 py-1.5 text-[11px] font-medium border ${
-                apiHealth === "ok"
-                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-400"
-                  : apiHealth === "checking"
-                  ? "bg-slate-800/70 border-white/10 text-slate-300"
-                  : "bg-red-500/10 border-red-500/30 text-red-300"
-              }`}
-            >
+            <div className="px-1 flex items-center gap-2 text-[11px] font-medium text-slate-400">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
                   apiHealth === "ok"
@@ -590,11 +680,11 @@ export function App() {
                 }`}
                 aria-hidden="true"
               />
-              <span className="truncate">
+              <span className={apiHealth === "ok" ? "text-emerald-400" : apiHealth === "offline" ? "text-red-300" : "text-slate-400"}>
                 {apiHealth === "ok"
-                  ? "Engine Ready • AES-256-GCM"
+                  ? "Engine Ready"
                   : apiHealth === "checking"
-                  ? "Probing Engine..."
+                  ? "Checking Engine..."
                   : "Engine Offline"}
               </span>
             </div>
@@ -683,6 +773,15 @@ export function App() {
               />
             )}
 
+            {activeScreen === "history" && (
+              <HistoryScreen
+                operations={operations}
+                stats={stats}
+                onClearHistory={handleClearHistory}
+                onQuickAction={(target) => navigateScreen(target)}
+              />
+            )}
+
             {activeScreen === "image-analysis" && (
               <ImageAnalysisScreen
                 coverFile={coverFile}
@@ -697,6 +796,13 @@ export function App() {
                 }}
                 onProceedToRegions={() => navigateScreen("smart-region-selection")}
                 onProceedToHide={() => navigateScreen("hide-secret")}
+                onUseAiSpotAndHide={() => {
+                  if (analysisResult) {
+                    setSelectedMode("ai_spot");
+                    setRegionBox(analysisResult.aiRecommendation.box);
+                  }
+                  navigateScreen("hide-secret");
+                }}
               />
             )}
 
@@ -725,6 +831,8 @@ export function App() {
               <HideSecretScreen
                 coverFile={coverFile}
                 analysisResult={analysisResult}
+                isAnalyzing={isAnalyzing}
+                analysisError={analysisError}
                 selectedMode={selectedMode}
                 regionBox={regionBox}
                 onChangeCoverFile={runAnalysisForFile}
@@ -737,11 +845,29 @@ export function App() {
                         manualCellIndices
                       )
                     );
+                  } else if (mode === "ai_spot" && analysisResult) {
+                    setRegionBox(analysisResult.aiRecommendation.box);
                   }
                 }}
                 onChangeRegionBox={setRegionBox}
-                onEncodeSuccess={() => {
-                  refreshOperations();
+                onEncodeSuccess={(result) => {
+                  markApiOnline();
+                  if (authUser) {
+                    void recordUserOperation(authUser.uid, {
+                      type: "Embed",
+                      filename: coverFile?.name ?? result.suggestedFilename,
+                      mode: result.metrics.mode,
+                      dimensions: `${result.metrics.width}x${result.metrics.height}`,
+                      payloadBytes: result.metrics.messageBytes,
+                      psnrDb: result.metrics.psnrDb,
+                      suitabilityScore: analysisResult?.meanSuitabilityScore ?? null,
+                      sha256: result.sha256,
+                      durationMs: result.metrics.durationMs,
+                      status: "Success",
+                    }).catch(() => {});
+                  } else {
+                    void refreshOperations();
+                  }
                 }}
                 onVerifyInReveal={handleVerifyInReveal}
                 onGoToAnalysis={() => navigateScreen("image-analysis")}
@@ -754,14 +880,32 @@ export function App() {
                 initialStegoFile={revealSeedFile}
                 initialPassword={revealSeedPassword}
                 initialManualBox={revealSeedBox}
-                onDecodeSuccess={() => {
-                  refreshOperations();
+                seedKey={revealSeedKey}
+                onDecodeSuccess={(result: DecodeResult, filename?: string) => {
+                  markApiOnline();
+                  if (authUser) {
+                    void recordUserOperation(authUser.uid, {
+                      type: "Extract",
+                      filename: filename || "stego-carrier.png",
+                      mode: result.mode,
+                      dimensions: `${result.imageInfo.width}x${result.imageInfo.height}`,
+                      payloadBytes: result.payloadBytes,
+                      psnrDb: null,
+                      suitabilityScore: null,
+                      sha256: result.sha256,
+                      durationMs: result.extractionTimeMs,
+                      status: "Success",
+                    }).catch(() => {});
+                  } else {
+                    void refreshOperations();
+                  }
                 }}
               />
             )}
 
             {activeScreen === "settings-about" && (
               <SettingsAboutScreen
+                apiHealth={apiHealth}
                 diagnostics={diagnostics}
                 lastRoundTripMs={diagRoundTripMs}
                 onDiagnosticsUpdated={(diag, rtt) => {

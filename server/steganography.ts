@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { performance } from "node:perf_hooks";
 import sharp from "sharp";
 
-export type StegoMode = "adaptive" | "recommended" | "manual" | "lsb";
+export type StegoMode = "ai_spot" | "adaptive" | "recommended" | "manual" | "lsb";
 export type DecodeMode = "auto" | StegoMode;
 export type CellClassification = "REC" | "LOW" | "AVOID";
 
@@ -20,6 +20,24 @@ export interface RegionBox {
   y: number;
   width: number;
   height: number;
+}
+
+export interface AiSpotCandidate {
+  locationLabel: string;
+  box: RegionBox;
+  cellIds: string[];
+  suitabilityScore: number;
+  safeCapacityBytes: number;
+}
+
+export interface AiSpotRecommendation {
+  locationLabel: string;
+  reason: string;
+  box: RegionBox;
+  cellIds: string[];
+  suitabilityScore: number;
+  safeCapacityBytes: number;
+  alternatives: AiSpotCandidate[];
 }
 
 export interface SpatialCell {
@@ -77,6 +95,7 @@ export interface EncodeMetrics {
 export interface EncodeResult {
   stegoImageDataUrl: string;
   diffMapDataUrl: string;
+  lsbMapDataUrl: string;
   sha256: string;
   payloadSha256: string;
   metrics: EncodeMetrics;
@@ -121,7 +140,9 @@ export interface InspectResult {
     embeddedBytes: number | null;
   };
   spatialGrid: SpatialCell[];
+  aiRecommendation: AiSpotRecommendation;
   textureMapDataUrl: string;
+  lsbMapDataUrl: string;
   durationMs: number;
 }
 
@@ -295,8 +316,24 @@ async function loadRgba(imageBuffer: Buffer): Promise<{
     .raw()
     .toBuffer({ resolveWithObject: true });
 
+  const expectedBytes = info.width * info.height * 4;
+  let rgba = data;
+  if (data.length === expectedBytes * 2) {
+    const downsampled = Buffer.allocUnsafe(expectedBytes);
+    for (let i = 0; i < expectedBytes; i++) {
+      downsampled[i] = data[i * 2 + 1];
+    }
+    rgba = downsampled;
+  } else if (data.length !== expectedBytes) {
+    throw new StegoError(
+      "Unexpected pixel channel layout in image carrier.",
+      400,
+      "INVALID_IMAGE"
+    );
+  }
+
   return {
-    rgba: data,
+    rgba,
     width: info.width,
     height: info.height,
     format,
@@ -574,14 +611,18 @@ function encodeModeBits(mode: StegoMode): number {
       return 4;
     case "manual":
       return 6;
+    case "ai_spot":
+      return 8;
   }
 }
 
 function decodeModeBits(flags: number): StegoMode {
-  const bits = flags & 6;
-  if (bits === 2) return "adaptive";
-  if (bits === 4) return "recommended";
-  if (bits === 6) return "manual";
+  const bits = flags & 14;
+  if (bits === 8) return "ai_spot";
+  const lowBits = flags & 6;
+  if (lowBits === 2) return "adaptive";
+  if (lowBits === 4) return "recommended";
+  if (lowBits === 6) return "manual";
   return "lsb";
 }
 
@@ -677,7 +718,7 @@ async function renderPngBuffer(
   if (maxPreviewWidth && width > maxPreviewWidth) {
     pipeline = pipeline.resize({ width: maxPreviewWidth, kernel: "nearest" });
   }
-  return pipeline.png({ compressionLevel: 6 }).toBuffer();
+  return pipeline.png({ compressionLevel: 4 }).toBuffer();
 }
 
 function buildRecommendedPixelIndices(
@@ -693,6 +734,174 @@ function buildRecommendedPixelIndices(
     if (recMask[i]) indices[cursor++] = i;
   }
   return indices;
+}
+
+function describeBoxLocation(box: RegionBox, imgW: number, imgH: number): string {
+  const cx = (box.x + box.width / 2) / Math.max(1, imgW);
+  const cy = (box.y + box.height / 2) / Math.max(1, imgH);
+  const vLabel = cy < 0.36 ? "Upper" : cy > 0.64 ? "Lower" : "Center";
+  const hLabel = cx < 0.36 ? "Left" : cx > 0.64 ? "Right" : "Middle";
+  if (vLabel === "Center" && hLabel === "Middle") {
+    return "Center Detail Area";
+  }
+  return `${vLabel}-${hLabel} Textured Zone`;
+}
+
+function computeAiSpotRecommendations(
+  cells: SpatialCell[],
+  imgW: number,
+  imgH: number
+): AiSpotRecommendation {
+  const lookup = new Map<string, SpatialCell>();
+  for (const c of cells) {
+    lookup.set(`${c.row - 1}:${c.col - 1}`, c);
+  }
+
+  // Evaluate compact contiguous rectangular clusters (2x2, 3x2, 2x3, 3x3, 4x2, 2x4, 4x3)
+  const shapes: Array<[number, number]> = [
+    [2, 2],
+    [3, 2],
+    [2, 3],
+    [3, 3],
+    [4, 2],
+    [2, 4],
+    [4, 3],
+    [1, 1],
+  ];
+
+  interface ScoredCandidate extends AiSpotCandidate {
+    rankScore: number;
+    rowStart: number;
+    rowEnd: number;
+    colStart: number;
+    colEnd: number;
+  }
+
+  const candidates: ScoredCandidate[] = [];
+
+  for (const [wCols, hRows] of shapes) {
+    if (wCols > GRID_COLS || hRows > GRID_ROWS) continue;
+    for (let r0 = 0; r0 <= GRID_ROWS - hRows; r0++) {
+      for (let c0 = 0; c0 <= GRID_COLS - wCols; c0++) {
+        const blockCells: SpatialCell[] = [];
+        for (let r = r0; r < r0 + hRows; r++) {
+          for (let c = c0; c < c0 + wCols; c++) {
+            const cell = lookup.get(`${r}:${c}`);
+            if (cell) blockCells.push(cell);
+          }
+        }
+        if (blockCells.length === 0) continue;
+
+        const minX = Math.min(...blockCells.map((cell) => cell.x));
+        const minY = Math.min(...blockCells.map((cell) => cell.y));
+        const maxX = Math.max(...blockCells.map((cell) => cell.x + cell.width));
+        const maxY = Math.max(...blockCells.map((cell) => cell.y + cell.height));
+        const box: RegionBox = {
+          x: minX,
+          y: minY,
+          width: maxX - minX,
+          height: maxY - minY,
+        };
+        const rawBytes = Math.max(0, Math.floor((box.width * box.height * 3) / 8) - HEADER_SIZE);
+        const safeCap = Math.max(0, Math.floor(rawBytes * 0.72));
+        const avgSuit =
+          blockCells.reduce((sum, cell) => sum + cell.suitabilityScore, 0) /
+          blockCells.length;
+        const avoidCount = blockCells.filter((cell) => cell.classification === "AVOID").length;
+        const recCount = blockCells.filter((cell) => cell.classification === "REC").length;
+
+        // Balance high texture quality with practical payload capacity (prefer >= 2x2 regions)
+        const sizeBonus = blockCells.length >= 4 && blockCells.length <= 9 ? 6 : blockCells.length === 1 ? -14 : 2;
+        const avoidPenalty = avoidCount * 6;
+        const recBonus = (recCount / blockCells.length) * 8;
+        const rankScore = avgSuit + sizeBonus + recBonus - avoidPenalty;
+
+        candidates.push({
+          locationLabel: describeBoxLocation(box, imgW, imgH),
+          box,
+          cellIds: blockCells.map((cell) => cell.id),
+          suitabilityScore: Math.round(avgSuit),
+          safeCapacityBytes: safeCap,
+          rankScore,
+          rowStart: r0,
+          rowEnd: r0 + hRows - 1,
+          colStart: c0,
+          colEnd: c0 + wCols - 1,
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.rankScore - a.rankScore);
+  const top = candidates[0] ?? {
+    locationLabel: "Full Frame",
+    box: { x: 0, y: 0, width: imgW, height: imgH },
+    cellIds: cells.map((c) => c.id),
+    suitabilityScore: 50,
+    safeCapacityBytes: Math.max(0, Math.floor((imgW * imgH * 3) / 8) - HEADER_SIZE),
+    rankScore: 50,
+    rowStart: 0,
+    rowEnd: GRID_ROWS - 1,
+    colStart: 0,
+    colEnd: GRID_COLS - 1,
+  };
+
+  // Pick up to 2 non-overlapping alternative zones
+  const alternatives: AiSpotCandidate[] = [];
+  for (const cand of candidates.slice(1)) {
+    if (cand.cellIds.length < 4) continue;
+    const overlapsTop =
+      cand.rowStart <= top.rowEnd &&
+      cand.rowEnd >= top.rowStart &&
+      cand.colStart <= top.colEnd &&
+      cand.colEnd >= top.colStart;
+    if (overlapsTop) continue;
+    const overlapsAlt = alternatives.some(
+      (alt) => alt.locationLabel === cand.locationLabel || cand.cellIds.some((id) => alt.cellIds.includes(id))
+    );
+    if (overlapsAlt) continue;
+
+    alternatives.push({
+      locationLabel: cand.locationLabel,
+      box: cand.box,
+      cellIds: cand.cellIds,
+      suitabilityScore: cand.suitabilityScore,
+      safeCapacityBytes: cand.safeCapacityBytes,
+    });
+    if (alternatives.length >= 2) break;
+  }
+
+  let reason =
+    "Natural edges and pixel detail in this area mask changes effectively, keeping hidden data virtually invisible.";
+  if (top.suitabilityScore >= 70) {
+    reason =
+      "High natural detail and complex edges here hide your secret seamlessly with minimal visual trace.";
+  } else if (top.suitabilityScore < 35) {
+    reason =
+      "This is the most textured spot available on a mostly smooth image. Keep your pass key on to protect the payload.";
+  }
+
+  return {
+    locationLabel: top.locationLabel,
+    reason,
+    box: top.box,
+    cellIds: top.cellIds,
+    suitabilityScore: top.suitabilityScore,
+    safeCapacityBytes: top.safeCapacityBytes,
+    alternatives,
+  };
+}
+
+function buildLsbVisualRgba(rgba: Buffer, totalPixels: number): Buffer {
+  const lsbRgba = Buffer.allocUnsafe(totalPixels * 4);
+  for (let i = 0; i < totalPixels; i++) {
+    const off = i * 4;
+    lsbRgba[off] = (rgba[off] & 1) * 255;
+    lsbRgba[off + 1] = (rgba[off + 1] & 1) * 255;
+    lsbRgba[off + 2] = (rgba[off + 2] & 1) * 255;
+    lsbRgba[off + 3] = 255;
+  }
+  return lsbRgba;
 }
 
 export async function encodeImage(params: {
@@ -730,6 +939,14 @@ export async function encodeImage(params: {
   } else if (mode === "adaptive") {
     const gradients = computeMaskedGradients(rgba, width, height);
     order = computeAdaptiveOrder(gradients);
+  } else if (mode === "ai_spot") {
+    const gradients = computeMaskedGradients(rgba, width, height);
+    const { cells } = buildSpatialGrid(gradients, width, height);
+    const aiRec = computeAiSpotRecommendations(cells, width, height);
+    const boxPixels = validateAndBuildBoxPixels(aiRec.box, width, height);
+    normalizedBox = aiRec.box;
+    order = computeAdaptiveOrder(gradients, boxPixels);
+    effectiveCapacityBytes = Math.max(0, Math.floor((order.length * 3) / 8) - HEADER_SIZE);
   } else if (mode === "recommended") {
     const gradients = computeMaskedGradients(rgba, width, height);
     const { recMask } = buildSpatialGrid(gradients, width, height);
@@ -845,9 +1062,12 @@ export async function encodeImage(params: {
     detectabilityEstimate = utilizationPercent > 65 ? "Elevated" : "Low";
   }
 
-  const [stegoPngBuf, diffMapPngBuf] = await Promise.all([
+  const stegoLsbRgba = buildLsbVisualRgba(stegoRgba, width * height);
+
+  const [stegoPngBuf, diffMapPngBuf, lsbMapPngBuf] = await Promise.all([
     renderPngBuffer(stegoRgba, width, height),
     renderPngBuffer(diffMapRgba, width, height, 1024),
+    renderPngBuffer(stegoLsbRgba, width, height, 1024),
   ]);
 
   const sha256 = crypto.createHash("sha256").update(stegoPngBuf).digest("hex");
@@ -858,6 +1078,7 @@ export async function encodeImage(params: {
   return {
     stegoImageDataUrl: `data:image/png;base64,${stegoPngBuf.toString("base64")}`,
     diffMapDataUrl: `data:image/png;base64,${diffMapPngBuf.toString("base64")}`,
+    lsbMapDataUrl: `data:image/png;base64,${lsbMapPngBuf.toString("base64")}`,
     sha256,
     payloadSha256,
     suggestedFilename: `${baseName}-vault-${mode}.png`,
@@ -918,7 +1139,7 @@ export async function decodeImage(params: {
     }
   } else {
     const candidates: StegoMode[] =
-      mode === "auto" ? ["adaptive", "recommended", "lsb"] : [mode];
+      mode === "auto" ? ["ai_spot", "adaptive", "recommended", "lsb"] : [mode];
 
     let gradients: Uint32Array | null = null;
 
@@ -929,6 +1150,12 @@ export async function decodeImage(params: {
       } else if (candidateMode === "adaptive") {
         gradients = gradients ?? computeMaskedGradients(rgba, width, height);
         order = computeAdaptiveOrder(gradients);
+      } else if (candidateMode === "ai_spot") {
+        gradients = gradients ?? computeMaskedGradients(rgba, width, height);
+        const { cells } = buildSpatialGrid(gradients, width, height);
+        const aiRec = computeAiSpotRecommendations(cells, width, height);
+        const boxPixels = validateAndBuildBoxPixels(aiRec.box, width, height);
+        order = computeAdaptiveOrder(gradients, boxPixels);
       } else {
         gradients = gradients ?? computeMaskedGradients(rgba, width, height);
         const { recMask } = buildSpatialGrid(gradients, width, height);
@@ -1049,31 +1276,49 @@ export async function inspectImage(imageBuffer: Buffer): Promise<InspectResult> 
     .filter((c) => c.classification === "REC")
     .reduce((acc, c) => acc + c.capacityBytes, 0);
 
-  // Probe adaptive, recommended, and lsb headers
-  const adaptiveOrder = computeAdaptiveOrder(gradients);
-  let detectedFrame = extractFrame(rgba, adaptiveOrder);
-  if (!detectedFrame || detectedFrame.embeddedMode !== "adaptive") {
+  const aiRecommendation = computeAiSpotRecommendations(spatialGrid, width, height);
+
+  // Probe ai_spot, adaptive, recommended, and lsb headers
+  let detectedFrame: ReturnType<typeof extractFrame> = null;
+  const aiBoxPixels = validateAndBuildBoxPixels(aiRecommendation.box, width, height);
+  const aiOrder = computeAdaptiveOrder(gradients, aiBoxPixels);
+  const aiFrame = extractFrame(rgba, aiOrder);
+  if (aiFrame && aiFrame.embeddedMode === "ai_spot") {
+    detectedFrame = aiFrame;
+  }
+
+  if (!detectedFrame) {
+    const adaptiveOrder = computeAdaptiveOrder(gradients);
+    const adFrame = extractFrame(rgba, adaptiveOrder);
+    if (adFrame && adFrame.embeddedMode === "adaptive") {
+      detectedFrame = adFrame;
+    }
+  }
+
+  if (!detectedFrame) {
     const recPixels = buildRecommendedPixelIndices(recMask);
     if (recPixels.length > 0) {
       const recOrder = computeAdaptiveOrder(gradients, recPixels);
       const recFrame = extractFrame(rgba, recOrder);
       if (recFrame && recFrame.embeddedMode === "recommended") {
         detectedFrame = recFrame;
-      } else {
-        detectedFrame = null;
       }
-    } else {
-      detectedFrame = null;
     }
   }
+
   if (!detectedFrame) {
     const lsbOrder = computeSequentialOrder(totalPixels);
     const lsbFrame = extractFrame(rgba, lsbOrder);
-    detectedFrame = lsbFrame && lsbFrame.embeddedMode === "lsb" ? lsbFrame : null;
+    if (lsbFrame && lsbFrame.embeddedMode === "lsb") {
+      detectedFrame = lsbFrame;
+    }
   }
 
-  const [textureMapPngBuf] = await Promise.all([
+  const lsbVisualRgba = buildLsbVisualRgba(rgba, totalPixels);
+
+  const [textureMapPngBuf, lsbMapPngBuf] = await Promise.all([
     renderPngBuffer(textureMapRgba, width, height, 1024),
+    renderPngBuffer(lsbVisualRgba, width, height, 1024),
   ]);
   const sha256 = crypto.createHash("sha256").update(imageBuffer).digest("hex");
   const durationMs = Math.max(1, Math.round(performance.now() - startMs));
@@ -1111,7 +1356,9 @@ export async function inspectImage(imageBuffer: Buffer): Promise<InspectResult> 
           embeddedBytes: null,
         },
     spatialGrid,
+    aiRecommendation,
     textureMapDataUrl: `data:image/png;base64,${textureMapPngBuf.toString("base64")}`,
+    lsbMapDataUrl: `data:image/png;base64,${lsbMapPngBuf.toString("base64")}`,
     durationMs,
   };
 }

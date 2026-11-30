@@ -20,3 +20,6 @@
 10. Authenticated `userA` attempting `update` injecting ghost field `role: "admin"` -> `PERMISSION_DENIED`
 11. Authenticated `userA` attempting `delete` on `/users/userA` -> `PERMISSION_DENIED`
 12. Any user attempting `read` or `write` on arbitrary collection `/secrets/doc1` -> `PERMISSION_DENIED`
+13. Authenticated `userB` attempting `list` or `create` on `/users/userA/operations` -> `PERMISSION_DENIED`
+14. Authenticated `userA` attempting `create` on `/users/userA/operations/op1` with `ownerId: "userB"`, invalid `type`, oversized `filename`, or shadow key -> `PERMISSION_DENIED`
+15. Authenticated `userA` attempting `update` on `/users/userA/operations/op1` -> `PERMISSION_DENIED` (immutable audit log)

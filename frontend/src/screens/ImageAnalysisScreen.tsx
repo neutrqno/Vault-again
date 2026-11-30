@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, ArrowRight, Loader2, Radar, RotateCcw } from "lucide-react";
+import { AlertCircle, ArrowRight, Loader2, Radar, RotateCcw, Sparkles } from "lucide-react";
 import type { InspectResult } from "../api/client";
 import { formatBytes, ImageDropzone } from "../components/ImageDropzone";
+import { NormalVsLsbViewer } from "../components/NormalVsLsbViewer";
 
 interface ImageAnalysisScreenProps {
   coverFile: File | null;
@@ -14,6 +15,7 @@ interface ImageAnalysisScreenProps {
   onRetryAnalysis: () => void;
   onProceedToRegions: () => void;
   onProceedToHide: () => void;
+  onUseAiSpotAndHide: () => void;
 }
 
 export function ImageAnalysisScreen({
@@ -27,10 +29,11 @@ export function ImageAnalysisScreen({
   onRetryAnalysis,
   onProceedToRegions,
   onProceedToHide,
+  onUseAiSpotAndHide,
 }: ImageAnalysisScreenProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [pixelZoom, setPixelZoom] = useState<"fit" | "1:1">("fit");
-  const [viewLayer, setViewLayer] = useState<"carrier" | "texture">("carrier");
+  const [showAiSpotBox, setShowAiSpotBox] = useState(true);
 
   useEffect(() => {
     if (!coverFile) {
@@ -43,28 +46,21 @@ export function ImageAnalysisScreen({
   }, [coverFile]);
 
   const info = analysisResult?.imageInfo;
+  const aiRec = analysisResult?.aiRecommendation;
   const safeRatio =
     info && info.capacityBytes > 0
       ? Math.round((info.safeCapacityBytes / info.capacityBytes) * 100)
       : 0;
 
-  const variancePct = analysisResult
-    ? Math.min(100, Math.round((analysisResult.localVariance / 6500) * 100))
-    : 0;
-  const noisePct = analysisResult
-    ? Math.min(100, Math.max(4, Math.round(analysisResult.noiseFloor * 100)))
-    : 0;
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-white/10 pb-5">
         <div className="space-y-1.5">
-          <p className="eyebrow text-blue-400">02 / Cover Telemetry</p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Image Analysis
+            Analyze Image &amp; LSB View
           </h1>
           <p className="text-sm text-slate-400">
-            Evaluate cover image suitability, capacity, and spatial texture density
+            Inspect your image in Normal or LSB view and let AI find the safest hiding spot.
           </p>
         </div>
 
@@ -75,7 +71,7 @@ export function ImageAnalysisScreen({
             className="rounded-xl px-4 py-2 bg-[#111827] border border-white/10 text-slate-200 hover:bg-white/5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap inline-flex items-center gap-2 cursor-pointer"
           >
             <RotateCcw className="w-4 h-4 text-blue-400" aria-hidden="true" />
-            <span>Reset Sample</span>
+            <span>Try Sample Photo</span>
           </button>
           <button
             type="button"
@@ -83,18 +79,18 @@ export function ImageAnalysisScreen({
             onClick={onProceedToHide}
             className="rounded-xl px-4 py-2 bg-[#111827] border border-white/10 text-slate-200 hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed text-xs sm:text-sm font-medium transition-colors whitespace-nowrap cursor-pointer"
           >
-            Direct to Hide Secret
+            Skip to Hide Secret
           </button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Dropzone + Large Carrier Preview */}
-        <div className="lg:col-span-6 rounded-2xl border border-white/10 bg-[#111827] p-5 shadow-lg shadow-black/25 space-y-5">
+        {/* Left: Upload + Normal vs LSB Viewer */}
+        <div className="lg:col-span-6 rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-5">
           <ImageDropzone
             dropzoneId="dropzone"
             inputId="cover-file-input"
-            label="Lossless Cover Image"
+            label="Choose Your Image (PNG, BMP, or TIFF)"
             file={coverFile}
             onFileSelect={onSelectFile}
             onValidationError={onValidationError}
@@ -126,98 +122,81 @@ export function ImageAnalysisScreen({
           )}
 
           {isAnalyzing && (
-            <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 flex items-center gap-3 text-xs font-mono text-blue-200">
+            <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 flex items-center gap-3 text-xs text-blue-200">
               <Loader2
                 className="w-4 h-4 text-blue-400 animate-spin shrink-0"
                 aria-hidden="true"
               />
-              <span>Computing spatial gradient matrix &amp; LSB capacity...</span>
+              <span>Scanning pixels, building LSB view, and finding the best AI hiding spot...</span>
             </div>
           )}
 
           {!analysisResult ? (
-            <div className="rounded-xl border border-white/10 bg-[#0B0F1A] px-6 py-20 text-center space-y-3">
+            <div className="rounded-xl border border-white/10 bg-[#0B0F1A] px-6 py-16 text-center space-y-3">
               <div className="w-11 h-11 rounded-xl bg-blue-500/10 border border-blue-400/20 flex items-center justify-center mx-auto">
                 <Radar className="w-5 h-5 text-blue-400" aria-hidden="true" />
               </div>
               <p className="text-sm font-medium text-slate-100">
-                Upload a lossless image to run backend analysis
+                Upload an image above to inspect Normal vs LSB views
               </p>
               <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                Supports PNG, 24/32-bit BMP, and TIFF carriers up to 64 MB. Lossy
-                formats such as JPEG and WebP are rejected to protect LSB integrity.
+                Supports lossless PNG, BMP, and TIFF up to 32 MB. JPEG is blocked because its compression erases hidden data.
               </p>
             </div>
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center rounded-xl border border-white/10 bg-[#0B0F1A] p-1">
+                <span className="text-xs font-medium text-slate-300">
+                  Compare Normal &amp; LSB Pixel Layer
+                </span>
+
+                <div className="flex items-center gap-2">
+                  {aiRec && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAiSpotBox((v) => !v)}
+                      className={`rounded-lg px-2.5 py-1 border text-[11px] font-medium transition-colors cursor-pointer ${
+                        showAiSpotBox
+                          ? "bg-lime-400/15 border-lime-400/40 text-lime-300"
+                          : "bg-[#0B0F1A] border-white/10 text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {showAiSpotBox ? "AI Spot: Shown" : "Show AI Spot"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setViewLayer("carrier")}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      viewLayer === "carrier"
-                        ? "bg-[#3B82F6] text-white"
-                        : "text-slate-400 hover:text-white"
-                    }`}
+                    onClick={() =>
+                      setPixelZoom((prev) => (prev === "fit" ? "1:1" : "fit"))
+                    }
+                    className="rounded-lg px-2.5 py-1 border border-white/10 bg-[#0B0F1A] text-[11px] font-medium text-blue-400 hover:bg-white/5 transition-colors cursor-pointer"
                   >
-                    Carrier
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewLayer("texture")}
-                    className={`px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      viewLayer === "texture"
-                        ? "bg-[#3B82F6] text-white"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    Texture Map
+                    {pixelZoom === "1:1" ? "1:1 Pixel" : "Fit View"}
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPixelZoom((prev) => (prev === "fit" ? "1:1" : "fit"))
-                  }
-                  className="rounded-lg px-2.5 py-1.5 border border-white/10 bg-[#0B0F1A] text-[11px] font-semibold uppercase tracking-wider text-blue-400 hover:bg-white/5 transition-colors cursor-pointer"
-                >
-                  {pixelZoom === "1:1" ? "1:1 Pixel · 100%" : "Fit View"}
-                </button>
               </div>
 
-              <div className="relative rounded-xl border border-white/10 bg-[#0B0F1A] p-2 overflow-auto max-h-[380px]">
-                <span className="rounded-full px-2.5 py-0.5 bg-[#0B0F1A]/90 border border-white/15 text-[10px] font-semibold uppercase tracking-wider text-blue-300 absolute top-3.5 right-3.5 z-10">
-                  {pixelZoom === "1:1" ? "1:1 PIXEL · 100%" : "FIT PREVIEW"}
-                </span>
-                <img
-                  src={
-                    viewLayer === "texture"
-                      ? analysisResult.textureMapDataUrl
-                      : previewUrl ?? analysisResult.textureMapDataUrl
-                  }
-                  alt={
-                    viewLayer === "texture"
-                      ? "Computed gradient texture map"
-                      : coverFile?.name ?? "Uploaded carrier preview"
-                  }
-                  referrerPolicy="no-referrer"
-                  className={
-                    pixelZoom === "1:1"
-                      ? "max-w-none mx-auto rounded-lg"
-                      : "w-full max-h-[340px] object-contain mx-auto rounded-lg"
-                  }
-                />
-              </div>
+              <NormalVsLsbViewer
+                normalSrc={previewUrl}
+                lsbSrc={analysisResult.lsbMapDataUrl}
+                extraSrc={analysisResult.textureMapDataUrl}
+                extraLabel="Detail Map"
+                alt={coverFile?.name ?? "Uploaded image"}
+                imageWidth={info?.width}
+                imageHeight={info?.height}
+                highlightBox={showAiSpotBox ? aiRec?.box : null}
+                highlightLabel={aiRec ? `AI Pick: ${aiRec.locationLabel}` : "AI Best Spot"}
+                pixelZoom={pixelZoom}
+                defaultLayer="split"
+              />
 
               {info && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono rounded-xl border border-white/10 bg-[#0B0F1A] px-3.5 py-2.5 tabular-nums">
-                  <span className="text-white truncate max-w-[260px]">
-                    {coverFile?.name ?? "carrier.png"}
+                  <span className="text-white font-sans truncate max-w-[260px]">
+                    {coverFile?.name ?? "image.png"}
                   </span>
-                  <span className="text-emerald-400">
-                    RGB {info.bitDepth * 3}-bit · Lossless
+                  <span className="text-emerald-400 font-sans">
+                    {info.width}×{info.height} · Lossless {info.format}
                   </span>
                 </div>
               )}
@@ -225,68 +204,99 @@ export function ImageAnalysisScreen({
           )}
         </div>
 
-        {/* Right: Stacked Telemetry Cards */}
+        {/* Right: AI Recommended Spot + Plain-English Details */}
         <div className="lg:col-span-6 space-y-4">
           {!analysisResult || !info ? (
             <div className="rounded-2xl border border-white/10 bg-[#111827] p-8 text-center space-y-3">
-              <span className="eyebrow text-slate-400 block">
-                Telemetry Standby
+              <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400 block">
+                Waiting for Image
               </span>
-              <p className="text-sm text-slate-400">
-                Load a PNG, BMP, or TIFF file on the left (or click{" "}
-                <strong className="text-slate-200">Reset Sample</strong>) to compute
-                dimensions, LSB capacity, edge density, and spatial variance.
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Pick a PNG, BMP, or TIFF file on the left (or click{" "}
+                <strong className="text-slate-200">Try Sample Photo</strong>) to see its LSB layer, storage capacity, and the exact spot AI recommends.
               </p>
             </div>
           ) : (
             <>
-              {/* 1. Analysis Status */}
-              <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 flex flex-wrap items-center justify-between gap-3">
-                <span className="eyebrow text-slate-400">Analysis Status</span>
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                    analysisResult.analysisStatus === "Optimal"
-                      ? "bg-emerald-500/15 border border-emerald-500/25 text-emerald-400"
-                      : analysisResult.analysisStatus === "Moderate"
-                      ? "bg-blue-500/15 border border-blue-400/25 text-blue-300"
-                      : "bg-amber-500/15 border border-amber-500/30 text-amber-300"
-                  }`}
-                >
-                  Analysis Complete · {analysisResult.analysisStatus} Cover
-                </span>
-              </div>
+              {/* 1. AI Recommended Spot Card */}
+              {aiRec && (
+                <div className="rounded-2xl border border-lime-400/30 bg-[#111827] p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-lime-300 text-xs font-semibold">
+                      <Sparkles className="w-4 h-4" aria-hidden="true" />
+                      <span>AI Recommended Hiding Spot</span>
+                    </div>
+                    <span className="text-xs font-mono text-lime-300 tabular-nums">
+                      Stealth Score: {aiRec.suitabilityScore} / 100
+                    </span>
+                  </div>
 
-              {/* 2. Image Dimensions & Format */}
-              <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-2.5">
-                <span className="eyebrow text-slate-400 block">
-                  Image Dimensions &amp; Format
-                </span>
-                <div className="text-lg font-mono font-semibold text-white tabular-nums">
-                  {info.width} × {info.height} px · {info.format}-
-                  {info.bitDepth * 3} · {formatBytes(info.fileSizeBytes)}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 tabular-nums">
-                  <span>{info.totalPixels.toLocaleString()} px total</span>
-                  <span>
-                    {info.colorSpace} ({info.channels} ch)
-                  </span>
-                </div>
-              </div>
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-bold text-white">
+                      {aiRec.locationLabel}
+                    </h2>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {aiRec.reason}
+                    </p>
+                  </div>
 
-              {/* 3. Total Embedding Capacity */}
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/10 bg-[#0B0F1A] p-3 text-xs font-mono tabular-nums">
+                    <div>
+                      <span className="block text-[10px] font-sans uppercase tracking-wider text-slate-400">
+                        Recommended Space
+                      </span>
+                      <span className="mt-0.5 block text-sm font-semibold text-lime-300">
+                        {formatBytes(aiRec.safeCapacityBytes)} safe
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] font-sans uppercase tracking-wider text-slate-400">
+                        Spot Area (px)
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-200">
+                        X:{aiRec.box.x}, Y:{aiRec.box.y} · {aiRec.box.width}×{aiRec.box.height}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={onUseAiSpotAndHide}
+                      className="flex-1 rounded-xl py-2.5 px-4 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>Use AI Spot &amp; Hide Secret</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onProceedToRegions}
+                      className="rounded-xl py-2.5 px-4 bg-[#0B0F1A] border border-white/10 text-slate-200 hover:bg-white/5 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                    >
+                      Explore All Spots
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 2. Storage Capacity Card */}
               <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="eyebrow text-slate-400">
-                    Total Embedding Capacity
+                  <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">
+                    How Much Can This Image Hide?
                   </span>
-                  <span className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-blue-500/15 border border-blue-400/25 text-blue-300">
-                    LSB Adaptive
+                  <span className="text-xs font-medium text-emerald-400">
+                    {analysisResult.analysisStatus === "Optimal"
+                      ? "Great Cover"
+                      : analysisResult.analysisStatus === "Moderate"
+                      ? "Good Cover"
+                      : "Smooth Cover"}
                   </span>
                 </div>
                 <div className="text-2xl sm:text-3xl font-mono font-bold text-white tabular-nums">
-                  {formatBytes(info.capacityBytes)}{" "}
+                  {formatBytes(info.safeCapacityBytes)}{" "}
                   <span className="text-sm font-sans font-normal text-slate-400">
-                    max payload
+                    recommended ({formatBytes(info.capacityBytes)} max)
                   </span>
                 </div>
                 <div className="h-2 w-full rounded-full bg-[#0B0F1A] border border-white/10 overflow-hidden">
@@ -295,50 +305,28 @@ export function ImageAnalysisScreen({
                     style={{ width: `${safeRatio}%` }}
                   />
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 tabular-nums">
-                  <span>3.0 bits/pixel theoretical</span>
-                  <span className="text-slate-200">
-                    Safe threshold: {formatBytes(info.safeCapacityBytes)}
-                  </span>
-                </div>
-                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400 tabular-nums">
-                  <span>
-                    REC Regions:{" "}
-                    <strong className="text-emerald-400">
-                      {formatBytes(analysisResult.recommendedCapacityBytes)}
-                    </strong>
-                  </span>
-                  <span>
-                    Suitability:{" "}
-                    <strong className="text-white">
-                      {analysisResult.meanSuitabilityScore} / 100
-                    </strong>
-                  </span>
-                </div>
+                <p className="text-xs text-slate-400">
+                  Plenty of room for pass keys, notes, or small confidential images without changing how the photo looks.
+                </p>
               </div>
 
-              {/* 4. Texture & Edge-Density Indicators */}
-              <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-4">
+              {/* 3. Simple Quality Breakdown */}
+              <div className="rounded-2xl border border-white/10 bg-[#111827] p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="eyebrow text-slate-400">
-                    Texture &amp; Edge-Density Indicators
+                  <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">
+                    Image Detail Breakdown
                   </span>
                   <span className="text-xs font-mono text-slate-400 tabular-nums">
-                    {analysisResult.durationMs} ms
+                    {analysisResult.meanSuitabilityScore}/100 overall
                   </span>
                 </div>
 
-                <div className="space-y-3 text-xs font-mono tabular-nums">
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-slate-200 font-sans">Edge Density</span>
+                <div className="space-y-2.5 text-xs font-mono tabular-nums">
+                  <div className="space-y-1">
+                    <div className="flex justify-between font-sans">
+                      <span className="text-slate-200">Natural Texture &amp; Edges</span>
                       <span className="text-blue-400 font-semibold">
-                        {analysisResult.edgeDensityPct}%{" "}
-                        {analysisResult.edgeDensityPct >= 50
-                          ? "High"
-                          : analysisResult.edgeDensityPct >= 20
-                          ? "Moderate"
-                          : "Low"}
+                        {analysisResult.edgeDensityPct}%
                       </span>
                     </div>
                     <div className="h-2 w-full rounded-full bg-[#0B0F1A] border border-white/10 overflow-hidden">
@@ -351,73 +339,26 @@ export function ImageAnalysisScreen({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-slate-200 font-sans">Local Variance</span>
-                      <span className="text-emerald-400 font-semibold">
-                        {analysisResult.localVariance}{" "}
-                        {analysisResult.localVariance >= 2000
-                          ? "Optimal"
-                          : "Smooth"}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-[#0B0F1A] border border-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-500"
-                        style={{ width: `${variancePct}%` }}
-                      />
-                    </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs text-slate-400 font-sans">
+                    <span>
+                      LSB Bit Balance: R {analysisResult.lsbParity.rOnesPct}% · G{" "}
+                      {analysisResult.lsbParity.gOnesPct}% · B{" "}
+                      {analysisResult.lsbParity.bOnesPct}%
+                    </span>
+                    <span
+                      className={
+                        analysisResult.vaultHeader.detected
+                          ? "text-blue-400 font-semibold"
+                          : "text-slate-400"
+                      }
+                    >
+                      {analysisResult.vaultHeader.detected
+                        ? "Hidden data detected"
+                        : "No hidden data found"}
+                    </span>
                   </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-slate-200 font-sans">Noise Floor</span>
-                      <span className="text-violet-300 font-semibold">
-                        {analysisResult.noiseFloor}{" "}
-                        {analysisResult.noiseFloor < 0.25
-                          ? "Low / Clean"
-                          : "Textured"}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-[#0B0F1A] border border-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-violet-500"
-                        style={{ width: `${noisePct}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* LSB Parity & VAULT Header Probe */}
-                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-400">
-                  <span>
-                    LSB Ones: R {analysisResult.lsbParity.rOnesPct}% · G{" "}
-                    {analysisResult.lsbParity.gOnesPct}% · B{" "}
-                    {analysisResult.lsbParity.bOnesPct}%
-                  </span>
-                  <span
-                    className={
-                      analysisResult.vaultHeader.detected
-                        ? "text-blue-400 font-semibold"
-                        : "text-slate-400"
-                    }
-                  >
-                    {analysisResult.vaultHeader.detected
-                      ? `VLT1 (${analysisResult.vaultHeader.mode})`
-                      : "Clean Carrier"}
-                  </span>
                 </div>
               </div>
-
-              {/* 5. Full-width CTA */}
-              <button
-                type="button"
-                onClick={onProceedToRegions}
-                className="w-full rounded-xl py-3 px-5 bg-[#3B82F6] hover:bg-blue-500 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 cursor-pointer"
-              >
-                <span>Proceed to Region Selection</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </button>
             </>
           )}
         </div>

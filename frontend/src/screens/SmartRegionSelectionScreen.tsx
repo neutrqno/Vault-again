@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Grid3X3, Layers, Lock, Shield } from "lucide-react";
+import { Check, Grid3X3, Lock, Shield, Sparkles } from "lucide-react";
 import type { InspectResult, RegionBox, SpatialCell, StegoMode } from "../api/client";
 import { formatBytes } from "../components/ImageDropzone";
 
@@ -47,6 +47,7 @@ export function SmartRegionSelectionScreen({
   onLoadSample,
 }: SmartRegionSelectionScreenProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [canvasLayer, setCanvasLayer] = useState<"normal" | "lsb">("normal");
   const [showGrid, setShowGrid] = useState(true);
   const [zoomPct, setZoomPct] = useState(100);
   const [inspectedIndex, setInspectedIndex] = useState<number>(0);
@@ -62,7 +63,9 @@ export function SmartRegionSelectionScreen({
   }, [coverFile]);
 
   const cells = analysisResult?.spatialGrid ?? [];
+  const aiRec = analysisResult?.aiRecommendation ?? null;
   const isManualMode = selectedMode === "manual";
+  const isAiSpotMode = selectedMode === "ai_spot";
 
   useEffect(() => {
     if (cells.length === 0) return;
@@ -79,22 +82,32 @@ export function SmartRegionSelectionScreen({
     if (isManualMode) {
       return cells.filter((c) => manualCellIndices.includes(c.index));
     }
+    if (isAiSpotMode && aiRec) {
+      return cells.filter((c) => aiRec.cellIds.includes(c.id));
+    }
     return cells.filter((c) => c.classification === "REC");
-  }, [cells, isManualMode, manualCellIndices]);
+  }, [cells, isManualMode, isAiSpotMode, manualCellIndices, aiRec]);
 
   const activeSafeCapacity = useMemo(() => {
+    if (isAiSpotMode && aiRec) {
+      return aiRec.safeCapacityBytes;
+    }
     if (isManualMode) {
       const box = computeBoundingBoxForCells(cells, manualCellIndices);
       if (!box) return 0;
       return Math.max(0, Math.floor((box.width * box.height * 3) / 8) - 9);
     }
+    if (selectedMode === "adaptive" || selectedMode === "lsb") {
+      return analysisResult?.imageInfo.safeCapacityBytes ?? 0;
+    }
     return analysisResult?.recommendedCapacityBytes ?? 0;
-  }, [isManualMode, cells, manualCellIndices, analysisResult]);
+  }, [isAiSpotMode, aiRec, isManualMode, selectedMode, cells, manualCellIndices, analysisResult]);
 
   const activeBox = useMemo(() => {
+    if (isAiSpotMode && aiRec) return aiRec.box;
     if (!isManualMode) return null;
     return computeBoundingBoxForCells(cells, manualCellIndices);
-  }, [isManualMode, cells, manualCellIndices]);
+  }, [isAiSpotMode, aiRec, isManualMode, cells, manualCellIndices]);
 
   const handleCellClick = (cell: SpatialCell) => {
     setInspectedIndex(cell.index);
@@ -112,11 +125,13 @@ export function SmartRegionSelectionScreen({
     });
   };
 
-  const handleSwitchMode = (mode: "recommended" | "manual") => {
+  const handleSwitchMode = (mode: "ai_spot" | "adaptive" | "recommended" | "manual") => {
     if (mode === "manual") {
       const seed =
         manualCellIndices.length > 0
           ? manualCellIndices
+          : aiRec
+          ? cells.filter((c) => aiRec.cellIds.includes(c.id)).map((c) => c.index)
           : inspectedCell
           ? [inspectedCell.index]
           : [];
@@ -125,29 +140,29 @@ export function SmartRegionSelectionScreen({
         manualCellIndices: seed,
         regionBox: computeBoundingBoxForCells(cells, seed),
       });
+    } else if (mode === "ai_spot") {
+      onChangeSelection({
+        mode: "ai_spot",
+        manualCellIndices,
+        regionBox: aiRec?.box ?? null,
+      });
     } else {
       onChangeSelection({
-        mode: "recommended",
+        mode,
         manualCellIndices,
         regionBox: null,
       });
     }
   };
 
-  const svgCurve = useMemo(() => {
-    const hist = inspectedCell?.frequencyHistogram ?? Array(16).fill(0);
-    const width = 320;
-    const height = 96;
-    const stepX = width / Math.max(1, hist.length - 1);
-    const points = hist.map((val, idx) => {
-      const x = idx * stepX;
-      const y = height - 8 - (val / 100) * (height - 18);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
+  const handlePickAlternative = (cellIds: string[], box: RegionBox) => {
+    const idx = cells.filter((c) => cellIds.includes(c.id)).map((c) => c.index);
+    onChangeSelection({
+      mode: "manual",
+      manualCellIndices: idx,
+      regionBox: box,
     });
-    const linePath = `M ${points.join(" L ")}`;
-    const areaPath = `${linePath} L ${width},${height} L 0,${height} Z`;
-    return { linePath, areaPath };
-  }, [inspectedCell]);
+  };
 
   if (!analysisResult || !coverFile) {
     return (
@@ -155,25 +170,24 @@ export function SmartRegionSelectionScreen({
         <div className="w-12 h-12 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center mx-auto">
           <Grid3X3 className="w-6 h-6 text-blue-400" aria-hidden="true" />
         </div>
-        <h1 className="text-xl font-bold text-white">No Analyzed Carrier Loaded</h1>
+        <h1 className="text-xl font-bold text-white">No Image Loaded Yet</h1>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Upload and analyze a lossless PNG, BMP, or TIFF image first to inspect its
-          8×6 spatial texture grid, or load a sample carrier immediately.
+          Upload an image first so the AI can scan it and point out the safest region to hide your data.
         </p>
         <div className="flex flex-wrap justify-center gap-3 pt-2">
           <button
             type="button"
             onClick={onGoToAnalysis}
-            className="rounded-xl px-4 py-2.5 bg-[#3B82F6] hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer shadow-lg shadow-blue-600/20"
+            className="rounded-xl px-4 py-2.5 bg-[#3B82F6] hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer"
           >
-            Go to Image Analysis
+            Analyze an Image
           </button>
           <button
             type="button"
             onClick={onLoadSample}
             className="rounded-xl px-4 py-2.5 bg-[#0B0F1A] border border-white/10 text-slate-200 hover:bg-white/5 text-sm font-medium cursor-pointer"
           >
-            Load Sample Cover
+            Try Sample Photo
           </button>
         </div>
       </div>
@@ -185,38 +199,48 @@ export function SmartRegionSelectionScreen({
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-white/10 pb-5">
         <div className="space-y-1.5">
-          <p className="eyebrow text-blue-400">
-            03 / Spatial Analysis · Lossless {analysisResult.imageInfo.format} ·{" "}
-            {analysisResult.imageInfo.width}×{analysisResult.imageInfo.height}
-          </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Smart Region Selection
+            AI Hiding Spot Finder
           </h1>
           <p className="text-sm text-slate-400">
-            Inspect spatial complexity grid and select optimal embedding regions
+            See where AI recommends hiding your secret or switch between Normal and LSB pixel view.
           </p>
         </div>
 
-        <div className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-4 py-2 flex items-center gap-2 text-xs font-mono tabular-nums shrink-0">
-          <Shield className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-          <span className="text-slate-300 font-sans">Total Safe Capacity:</span>
-          <span className="text-emerald-400 font-semibold">
-            {formatBytes(activeSafeCapacity)}
-          </span>
+        <div className="flex items-center gap-2 text-xs font-mono tabular-nums shrink-0 text-emerald-400">
+          <Shield className="w-4 h-4" aria-hidden="true" />
+          <span className="font-sans text-slate-300">Safe Space:</span>
+          <span className="font-semibold">{formatBytes(activeSafeCapacity)}</span>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Carrier Canvas + 8x6 Spatial Grid + Radar Sweep */}
-        <div className="lg:col-span-8 rounded-2xl border border-white/10 bg-[#111827] p-4 sm:p-5 shadow-lg shadow-black/25 space-y-4">
+        {/* Left: Interactive Map Canvas (Normal or LSB) */}
+        <div className="lg:col-span-8 rounded-2xl border border-white/10 bg-[#111827] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xs font-semibold text-white">
-                Carrier Canvas
-              </span>
-              <span className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-blue-500/15 border border-blue-400/25 text-blue-300">
-                8 × 6 Matrix
-              </span>
+            <div className="inline-flex items-center rounded-xl border border-white/10 bg-[#0B0F1A] p-1 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setCanvasLayer("normal")}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  canvasLayer === "normal"
+                    ? "bg-[#3B82F6] text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Normal View
+              </button>
+              <button
+                type="button"
+                onClick={() => setCanvasLayer("lsb")}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  canvasLayer === "lsb"
+                    ? "bg-[#3B82F6] text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                LSB View
+              </button>
             </div>
 
             <div className="flex items-center gap-2">
@@ -231,7 +255,7 @@ export function SmartRegionSelectionScreen({
                 }`}
               >
                 <Grid3X3 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Grid Overlay</span>
+                <span>{showGrid ? "Hide Grid" : "Show Grid"}</span>
               </button>
 
               <div className="flex items-center rounded-xl border border-white/10 bg-[#0B0F1A] font-mono text-xs tabular-nums overflow-hidden">
@@ -270,27 +294,46 @@ export function SmartRegionSelectionScreen({
                 aspectRatio: `${analysisResult.imageInfo.width} / ${analysisResult.imageInfo.height}`,
               }}
             >
-              {previewUrl && (
+              {(canvasLayer === "normal" ? previewUrl : analysisResult.lsbMapDataUrl) && (
                 <img
-                  src={previewUrl}
+                  src={
+                    canvasLayer === "normal"
+                      ? previewUrl ?? analysisResult.lsbMapDataUrl
+                      : analysisResult.lsbMapDataUrl
+                  }
                   alt={coverFile.name}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-fill block"
                 />
               )}
 
-              {/* Animated Radar Sweep Beam */}
-              <div
-                id="radar-sweep-beam"
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-transparent via-blue-500/15 to-blue-400/35 border-b border-blue-400/60 radar-sweep-beam"
-              />
+              {/* AI Spot Highlight Frame */}
+              {aiRec && (
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute border-2 rounded-sm z-20 ${
+                    isAiSpotMode
+                      ? "border-lime-400 bg-lime-400/15"
+                      : "border-lime-400/70 border-dashed"
+                  }`}
+                  style={{
+                    left: `${(aiRec.box.x / analysisResult.imageInfo.width) * 100}%`,
+                    top: `${(aiRec.box.y / analysisResult.imageInfo.height) * 100}%`,
+                    width: `${(aiRec.box.width / analysisResult.imageInfo.width) * 100}%`,
+                    height: `${(aiRec.box.height / analysisResult.imageInfo.height) * 100}%`,
+                  }}
+                >
+                  <span className="inline-block bg-lime-400 text-slate-950 text-[10px] font-semibold px-2 py-0.5 rounded-br leading-none">
+                    AI Pick · {aiRec.locationLabel}
+                  </span>
+                </div>
+              )}
 
-              {/* Active Manual Bounding Box Overlay */}
+              {/* Active Custom Bounding Box Overlay */}
               {isManualMode && activeBox && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute border-2 border-dashed border-violet-400 bg-violet-500/10 z-10"
+                  className="pointer-events-none absolute border-2 border-dashed border-violet-400 bg-violet-500/15 z-20"
                   style={{
                     left: `${(activeBox.x / analysisResult.imageInfo.width) * 100}%`,
                     top: `${(activeBox.y / analysisResult.imageInfo.height) * 100}%`,
@@ -300,17 +343,20 @@ export function SmartRegionSelectionScreen({
                 />
               )}
 
-              {/* 8x6 Spatial Matrix Overlay */}
+              {/* 8x6 Grid Overlay */}
               {showGrid && (
                 <div
                   id="spatial-grid"
-                  className="absolute inset-0 grid grid-cols-8 grid-rows-6"
+                  className="absolute inset-0 grid grid-cols-8 grid-rows-6 z-10"
                 >
                   {cells.map((cell) => {
                     const isInspected = cell.index === inspectedIndex;
                     const isManualSelected = manualCellIndices.includes(cell.index);
+                    const isAiCell = aiRec?.cellIds.includes(cell.id) ?? false;
                     const isSelected = isManualMode
                       ? isManualSelected
+                      : isAiSpotMode
+                      ? isAiCell
                       : cell.classification === "REC";
 
                     return (
@@ -318,38 +364,20 @@ export function SmartRegionSelectionScreen({
                         key={cell.id}
                         type="button"
                         onClick={() => handleCellClick(cell)}
-                        title={`${cell.id} · ${cell.classification} · Score ${cell.suitabilityScore}/100`}
+                        title={`Zone ${cell.id} · Score ${cell.suitabilityScore}/100`}
                         className={`relative border border-white/15 flex flex-col justify-between p-1 text-left transition-colors cursor-pointer ${
                           isManualMode && isManualSelected
                             ? "bg-violet-500/25 hover:bg-violet-500/35"
+                            : isAiSpotMode && isAiCell
+                            ? "bg-lime-400/20 hover:bg-lime-400/30"
                             : isSelected
-                            ? "bg-blue-500/25 hover:bg-blue-500/35"
+                            ? "bg-blue-500/20 hover:bg-blue-500/30"
                             : cell.classification === "AVOID"
-                            ? "bg-red-950/35 hover:bg-red-900/40"
-                            : "bg-[#0B0F1A]/25 hover:bg-white/10"
+                            ? "bg-red-950/30 hover:bg-red-900/35"
+                            : "bg-transparent hover:bg-white/10"
                         } ${isInspected ? "ring-2 ring-inset ring-white" : ""}`}
                       >
-                        <div className="flex items-center justify-between gap-1 w-full">
-                          <span className="rounded text-[9px] font-mono text-white bg-[#0B0F1A]/85 px-1 leading-tight">
-                            {cell.id}
-                          </span>
-                          <span
-                            className={`rounded text-[9px] font-mono px-1 leading-tight font-semibold ${
-                              isManualMode && isManualSelected
-                                ? "bg-violet-500 text-white"
-                                : cell.classification === "REC"
-                                ? "bg-emerald-500 text-slate-950"
-                                : cell.classification === "AVOID"
-                                ? "bg-red-950/90 text-red-200"
-                                : "bg-[#111827]/90 text-slate-300"
-                            }`}
-                          >
-                            {isManualMode && isManualSelected
-                              ? "MANUAL"
-                              : cell.classification}
-                          </span>
-                        </div>
-                        <span className="rounded text-[10px] font-mono text-slate-100 bg-[#0B0F1A]/80 px-1 self-end tabular-nums leading-tight">
+                        <span className="rounded text-[9px] font-mono text-white/90 bg-[#0B0F1A]/75 px-1 leading-tight w-fit">
                           {cell.suitabilityScore}
                         </span>
                       </button>
@@ -360,245 +388,140 @@ export function SmartRegionSelectionScreen({
             </div>
           </div>
 
-          {/* Bottom HUD Metrics Bar */}
-          <div className="relative overflow-hidden rounded-xl border border-white/10 bg-[#0B0F1A] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
-            <span
-              className="pointer-events-none absolute inset-y-0 w-16 bg-gradient-to-r from-transparent via-blue-400/10 to-transparent hud-sheen-sweep"
-              aria-hidden="true"
-            />
-            <div className="flex flex-wrap items-center gap-4">
-              <span>
-                <span className="text-slate-400">EDGE ENTROPY: </span>
-                <span className="text-blue-400 font-semibold">
-                  {analysisResult.edgeDensityPct}%
-                </span>
-              </span>
-              <span>
-                <span className="text-slate-400">NOISE FLOOR: </span>
-                <span className="text-white">{analysisResult.noiseFloor}</span>
-              </span>
-              <span>
-                <span className="text-slate-400">ACTIVE: </span>
-                <span className="text-emerald-400">
-                  {activeCells.length} / 48 cells
-                </span>
-              </span>
-            </div>
-
-            {isManualMode && (
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const recIndices = cells
-                      .filter((c) => c.classification === "REC")
-                      .map((c) => c.index);
-                    onChangeSelection({
-                      mode: "manual",
-                      manualCellIndices: recIndices,
-                      regionBox: computeBoundingBoxForCells(cells, recIndices),
-                    });
-                  }}
-                  className="text-blue-400 hover:underline cursor-pointer"
-                >
-                  Seed REC
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeSelection({
-                      mode: "manual",
-                      manualCellIndices: [],
-                      regionBox: null,
-                    })
-                  }
-                  className="text-slate-400 hover:text-white hover:underline cursor-pointer"
-                >
-                  Clear
-                </button>
-              </div>
-            )}
+          <div className="rounded-xl border border-white/10 bg-[#0B0F1A] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <span>
+              {isManualMode
+                ? "Click any squares on the image to customize your hiding area."
+                : "Brighter lime outline shows where AI recommends hiding your secret."}
+            </span>
+            <span className="font-mono text-slate-300 tabular-nums">
+              {activeCells.length} / 48 zones active
+            </span>
           </div>
         </div>
 
-        {/* Right: Legend + Selected Region Inspector + Selection Mode */}
+        {/* Right: AI Recommendation + Simple Mode Picker */}
         <div className="lg:col-span-4 space-y-4">
-          {/* 1. Region Classification Legend */}
-          <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 space-y-3">
-            <div className="flex items-center gap-2 border-b border-white/10 pb-2.5">
-              <Layers className="w-4 h-4 text-blue-400" aria-hidden="true" />
-              <span className="eyebrow text-slate-200">Region Classification</span>
-            </div>
-            <div className="space-y-2 text-xs">
+          {/* 1. AI Recommendation Card */}
+          {aiRec && (
+            <div className="rounded-2xl border border-lime-400/30 bg-[#111827] p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">Recommended (High Texture)</span>
-                <span className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold bg-emerald-500/15 border border-emerald-500/25 text-emerald-400">
-                  REC
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-lime-300">
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>AI Top Recommendation</span>
+                </span>
+                <span className="text-xs font-mono text-lime-300 tabular-nums">
+                  {aiRec.suitabilityScore}/100
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">Manually Selected</span>
-                <span className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold bg-violet-500/15 border border-violet-400/30 text-violet-300">
-                  MANUAL
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300">Low-Suitability (Smooth)</span>
-                <span className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold bg-red-500/10 border border-red-500/25 text-red-300">
-                  AVOID
-                </span>
-              </div>
-            </div>
-          </div>
 
-          {/* 2. Selected Region Inspector */}
-          <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 space-y-4">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <span className="eyebrow text-slate-200">
-                Selected Region Inspector
-              </span>
-              {inspectedCell && (
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                    inspectedCell.classification === "REC"
-                      ? "bg-emerald-500/15 border border-emerald-500/25 text-emerald-400"
-                      : inspectedCell.classification === "AVOID"
-                      ? "bg-red-500/15 border border-red-500/30 text-red-300"
-                      : "bg-blue-500/15 border border-blue-400/25 text-blue-300"
-                  }`}
+              <div>
+                <h2 className="text-base font-bold text-white">{aiRec.locationLabel}</h2>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">{aiRec.reason}</p>
+              </div>
+
+              <div className="flex items-center justify-between text-xs font-mono text-slate-300 rounded-xl border border-white/10 bg-[#0B0F1A] px-3 py-2 tabular-nums">
+                <span>Holds up to {formatBytes(aiRec.safeCapacityBytes)}</span>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchMode("ai_spot")}
+                  className="text-lime-300 hover:underline font-sans font-semibold cursor-pointer inline-flex items-center gap-1"
                 >
-                  {inspectedCell.classification}
-                </span>
+                  {isAiSpotMode && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                  <span>{isAiSpotMode ? "Selected" : "Select AI Spot"}</span>
+                </button>
+              </div>
+
+              {aiRec.alternatives.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <span className="text-[11px] font-medium text-slate-400 block">
+                    Other good spots on this image:
+                  </span>
+                  <div className="space-y-1.5">
+                    {aiRec.alternatives.map((alt) => (
+                      <button
+                        key={alt.locationLabel}
+                        type="button"
+                        onClick={() => handlePickAlternative(alt.cellIds, alt.box)}
+                        className="w-full rounded-xl border border-white/10 bg-[#0B0F1A] hover:border-blue-400/40 px-3 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+                      >
+                        <span className="text-slate-200 font-medium truncate">
+                          {alt.locationLabel}
+                        </span>
+                        <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                          {alt.suitabilityScore}/100 · {formatBytes(alt.safeCapacityBytes)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
+          )}
 
-            {inspectedCell && (
-              <>
-                <div className="space-y-1">
-                  <div className="text-lg font-mono font-semibold text-white tabular-nums">
-                    {inspectedCell.id}{" "}
-                    <span className="text-xs font-sans font-normal text-slate-400">
-                      (Col {inspectedCell.col}, Row {inspectedCell.row})
-                    </span>
-                  </div>
-                  <p className="text-xs font-mono text-slate-400 tabular-nums">
-                    Coordinates: X: {inspectedCell.x}px, Y: {inspectedCell.y}px,{" "}
-                    {inspectedCell.width}×{inspectedCell.height}px
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 rounded-xl border border-white/10 bg-[#0B0F1A] divide-x divide-y divide-white/10 font-mono tabular-nums overflow-hidden">
-                  <div className="p-3">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Suitability Score
-                    </span>
-                    <span className="mt-1 block text-sm font-semibold text-blue-400">
-                      {inspectedCell.suitabilityScore} / 100
-                    </span>
-                  </div>
-                  <div className="p-3">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Available Capacity
-                    </span>
-                    <span className="mt-1 block text-sm font-semibold text-white">
-                      {(inspectedCell.capacityBytes / 1024).toFixed(1)} KB
-                    </span>
-                  </div>
-                  <div className="p-3">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Edge Density
-                    </span>
-                    <span className="mt-1 block text-xs text-slate-200">
-                      {inspectedCell.edgeDensityPct}%
-                    </span>
-                  </div>
-                  <div className="p-3">
-                    <span className="eyebrow text-[10px] text-slate-400 block">
-                      Variance
-                    </span>
-                    <span className="mt-1 block text-xs text-slate-200">
-                      {inspectedCell.localVariance}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-white/10 bg-[#0B0F1A] p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="eyebrow text-[10px] text-slate-400">
-                      Local Frequency Distribution
-                    </span>
-                    <span className="text-[11px] font-mono text-emerald-400">
-                      {inspectedCell.classification === "REC"
-                        ? "Optimal"
-                        : inspectedCell.classification}
-                    </span>
-                  </div>
-                  <svg
-                    viewBox="0 0 320 96"
-                    className="w-full h-24 rounded-lg bg-[#111827] border border-white/10"
-                    role="img"
-                    aria-label="Local frequency distribution curve"
-                  >
-                    <defs>
-                      <linearGradient id="freqFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.35" />
-                        <stop offset="100%" stopColor="#3B82F6" stopOpacity="0.02" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d={svgCurve.areaPath}
-                      fill="url(#freqFill)"
-                      className="transition-all duration-300"
-                    />
-                    <path
-                      d={svgCurve.linePath}
-                      fill="none"
-                      stroke="#3B82F6"
-                      strokeWidth="2"
-                      className="transition-all duration-300"
-                    />
-                  </svg>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* 3. Selection Mode + Confirm CTA */}
-          <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 space-y-3">
-            <span className="eyebrow text-slate-400 block">Selection Mode</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleSwitchMode("recommended")}
-                className={`rounded-xl px-3 py-2 text-xs font-medium border transition-colors cursor-pointer ${
-                  !isManualMode
-                    ? "bg-blue-500/15 border-blue-400/50 text-blue-300"
-                    : "bg-[#0B0F1A] border-white/10 text-slate-400 hover:text-white"
-                }`}
-              >
-                Use Recommended
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchMode("manual")}
-                className={`rounded-xl px-3 py-2 text-xs font-medium border transition-colors cursor-pointer ${
-                  isManualMode
-                    ? "bg-violet-500/15 border-violet-400/50 text-violet-300"
-                    : "bg-[#0B0F1A] border-white/10 text-slate-400 hover:text-white"
-                }`}
-              >
-                Manual Selection
-              </button>
+          {/* 2. Inspected Zone Quick Info */}
+          {inspectedCell && (
+            <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">
+                  Clicked Zone: {inspectedCell.id}
+                </span>
+                <span className="text-xs font-mono text-blue-400 tabular-nums">
+                  {inspectedCell.suitabilityScore}/100 detail
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
+                <span>Fits {formatBytes(inspectedCell.capacityBytes)}</span>
+                <span>
+                  X:{inspectedCell.x}, Y:{inspectedCell.y} ({inspectedCell.width}×{inspectedCell.height}px)
+                </span>
+              </div>
             </div>
+          )}
+
+          {/* 3. How to Hide + Continue CTA */}
+          <div className="rounded-2xl border border-white/10 bg-[#111827] p-4 space-y-3">
+            <span className="block text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">
+              Choose Placement Method
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "ai_spot", label: "AI Best Spot", tone: "lime" },
+                  { id: "adaptive", label: "Smart Full Image", tone: "blue" },
+                  { id: "recommended", label: "Textured Areas", tone: "emerald" },
+                  { id: "manual", label: "Custom Box", tone: "violet" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSwitchMode(opt.id)}
+                  className={`rounded-xl px-3 py-2 text-xs font-medium border transition-colors cursor-pointer ${
+                    selectedMode === opt.id
+                      ? "bg-[#3B82F6]/20 border-blue-400 text-white"
+                      : "bg-[#0B0F1A] border-white/10 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {isManualMode && activeBox && (
+              <div className="rounded-xl border border-violet-400/25 bg-[#0B0F1A] px-3 py-2 text-[11px] font-mono text-violet-200 tabular-nums">
+                Custom Box: X={activeBox.x}, Y={activeBox.y}, {activeBox.width}×{activeBox.height}px
+              </div>
+            )}
 
             <button
               type="button"
               disabled={isManualMode && !activeBox}
               onClick={onConfirmAndContinue}
-              className="relative overflow-hidden w-full rounded-xl py-2.5 px-4 bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 cursor-pointer"
+              className="w-full rounded-xl py-2.5 px-4 bg-[#3B82F6] hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               <Lock className="w-4 h-4" aria-hidden="true" />
-              <span>Confirm Region &amp; Hide Secret</span>
+              <span>Use This Spot &amp; Hide Secret</span>
             </button>
           </div>
         </div>

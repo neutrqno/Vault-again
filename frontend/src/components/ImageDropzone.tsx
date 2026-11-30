@@ -46,8 +46,8 @@ export function validateLosslessFile(file: File): string | null {
     return `Unsupported file "${file.name}". Only lossless PNG, BMP, or TIFF images are supported.`;
   }
 
-  if (file.size > 64 * 1024 * 1024) {
-    return "Image exceeds the 64 MB maximum upload size.";
+  if (file.size > 32 * 1024 * 1024) {
+    return "Image exceeds the 32 MB maximum upload size.";
   }
 
   return null;
@@ -60,7 +60,7 @@ export function ImageDropzone({
   file,
   onFileSelect,
   onValidationError,
-  helperText = "Supported: PNG, BMP, TIFF · Max 64 MB · Lossless channels only",
+  helperText = "Supported: PNG, BMP, TIFF · Max 32 MB · Lossless channels only",
   onResetSample,
   compact = false,
 }: ImageDropzoneProps) {
