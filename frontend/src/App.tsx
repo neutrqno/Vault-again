@@ -14,20 +14,21 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
   ScanSearch,
   Settings,
   SlidersHorizontal,
   Unlock,
   User as UserIcon,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import { VaultLogo, VaultLogoMark } from "./components/VaultLogo";
+import { VaultLogoMark } from "./components/VaultLogo";
 import {
   clearOperationsHistory,
   fetchDiagnostics,
   fetchHealth,
   fetchOperations,
-  formatStegoModeLabel,
   inspectImageFile,
   type AggregateStats,
   type DecodeResult,
@@ -179,6 +180,7 @@ export function App() {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const [apiHealth, setApiHealth] = useState<"checking" | "ok" | "offline">(
@@ -224,6 +226,7 @@ export function App() {
     }
     setPathname(clean);
     setMenuOpen(false);
+    setMobileNavOpen(false);
   }, []);
 
   const navigateScreen = useCallback(
@@ -594,20 +597,33 @@ export function App() {
 
   return (
     <AppErrorBoundary>
-      <div className="vault-app-shell min-h-screen bg-[#0B0F1A] text-slate-100 flex flex-col lg:flex-row">
-        {/* Persistent Dark Navy Sidebar */}
-        <aside className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#070B14] flex flex-col justify-between">
-          <div className="p-4 sm:p-5 space-y-6">
-            <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
-              <VaultLogo
-                subtitle="Private Image Hiding"
-                size="md"
-              />
-            </div>
+      <div className="vault-app-shell min-h-screen bg-[#0B0F1A] text-slate-100 flex flex-col">
+        {/* Clean Unified Top Navigation Bar */}
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#070B14]/88 backdrop-blur-md">
+          <div className="max-w-[1360px] mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-4">
+            {/* Brand Lockup */}
+            <button
+              type="button"
+              onClick={() => navigateScreen("dashboard")}
+              className="flex items-center gap-2.5 shrink-0 cursor-pointer group text-left"
+            >
+              <div className="w-9 h-9 rounded-xl bg-[#0B0F1A] border border-[#3B82F6]/30 flex items-center justify-center shadow-sm group-hover:border-[#3B82F6]/60 transition-colors">
+                <VaultLogoMark className="w-6 h-6" />
+              </div>
+              <div>
+                <span className="block text-sm font-bold tracking-[0.06em] text-white leading-none">
+                  VAULT
+                </span>
+                <span className="hidden sm:block text-[10px] text-slate-400 mt-0.5 leading-none">
+                  Private Image Hiding
+                </span>
+              </div>
+            </button>
 
+            {/* Desktop Horizontal Navigation */}
             <nav
               aria-label="Primary navigation"
-              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5"
+              className="hidden lg:flex items-center gap-1"
             >
               {NAV_ITEMS.map((item) => {
                 const isActive = activeScreen === item.id;
@@ -617,15 +633,128 @@ export function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigateScreen(item.id)}
-                    className={`w-full px-3 py-2.5 rounded-xl text-left text-xs sm:text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    aria-current={isActive ? "page" : undefined}
+                    className={`relative px-2.5 xl:px-3 py-2 rounded-lg text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                       isActive
-                        ? "bg-[#3B82F6] text-white"
-                        : "text-slate-400 hover:text-white hover:bg-white/5"
+                        ? "text-white bg-white/[0.08]"
+                        : "text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]"
                     }`}
                   >
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? "text-white" : "text-slate-400"
+                      className={`w-3.5 h-3.5 shrink-0 hidden xl:inline-block ${
+                        isActive ? "text-[#60A5FA]" : "text-slate-400"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{item.label}</span>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-2.5 -bottom-[13px] h-[2px] rounded-full bg-[#3B82F6]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Right Controls: Account Menu + Mobile Toggle */}
+            <div className="flex items-center gap-2 shrink-0">
+              <div ref={menuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  aria-label="Open account menu"
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                  className="flex items-center gap-2 rounded-full border border-white/10 bg-[#111827] hover:bg-white/5 pl-1.5 pr-2.5 py-1 transition-colors cursor-pointer"
+                >
+                  <span className="w-7 h-7 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-300 text-[11px] font-semibold flex items-center justify-center shrink-0">
+                    {userInitials || <UserIcon className="w-3.5 h-3.5" />}
+                  </span>
+                  <span className="hidden sm:inline text-xs font-medium text-slate-200 max-w-[120px] truncate">
+                    {authUser.displayName}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 rounded-xl border border-white/10 bg-[#111827] shadow-2xl shadow-black/50 z-50 divide-y divide-white/10 overflow-hidden"
+                  >
+                    <div className="px-4 py-3 space-y-0.5">
+                      <p className="text-xs font-semibold text-white truncate">
+                        {authUser.displayName}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400 truncate">
+                        {authUser.email}
+                      </p>
+                    </div>
+                    <div className="py-1.5">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigateScreen("settings-about")}
+                        className="w-full px-4 py-2 text-left text-xs text-slate-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        <span>Settings / About</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleSignOut()}
+                        className="w-full px-4 py-2 text-left text-xs text-red-300 hover:bg-red-500/10 flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"}
+                aria-expanded={mobileNavOpen}
+                onClick={() => setMobileNavOpen((prev) => !prev)}
+                className="lg:hidden p-2 rounded-lg border border-white/10 bg-[#111827] text-slate-300 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+              >
+                {mobileNavOpen ? (
+                  <X className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Menu className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Responsive Mobile / Tablet Dropdown Menu */}
+          {mobileNavOpen && (
+            <nav
+              aria-label="Mobile navigation"
+              className="lg:hidden border-t border-white/10 bg-[#070B14] px-4 py-3 grid grid-cols-2 sm:grid-cols-3 gap-1.5"
+            >
+              {NAV_ITEMS.map((item) => {
+                const isActive = activeScreen === item.id;
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateScreen(item.id)}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`px-3 py-2 rounded-lg text-left text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-[#3B82F6]/20 border border-[#3B82F6]/40 text-white"
+                        : "text-slate-300 hover:text-white hover:bg-white/5 border border-transparent"
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isActive ? "text-[#60A5FA]" : "text-slate-400"
                       }`}
                       aria-hidden="true"
                     />
@@ -634,124 +763,11 @@ export function App() {
                 );
               })}
             </nav>
-          </div>
+          )}
+        </header>
 
-          {/* Selected Image & Status in Sidebar Footer */}
-          <div className="hidden lg:block p-4 space-y-3 border-t border-white/10">
-            <div className="rounded-xl bg-[#111827] border border-white/10 p-3.5 space-y-1 text-xs font-mono tabular-nums">
-              <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-sans">
-                Selected Image
-              </span>
-              {coverFile && analysisResult ? (
-                <>
-                  <p className="font-sans text-xs font-medium text-white truncate">
-                    {coverFile.name}
-                  </p>
-                  <p className="text-slate-400">
-                    {analysisResult.imageInfo.width}×{analysisResult.imageInfo.height} ·{" "}
-                    {analysisResult.imageInfo.format}
-                  </p>
-                  <p className="font-sans text-blue-400">
-                    {formatStegoModeLabel(selectedMode)}
-                  </p>
-                </>
-              ) : (
-                <p className="font-sans text-xs text-slate-500">No image selected</p>
-              )}
-            </div>
-
-            <div className="px-1 flex items-center gap-2 text-[11px] font-medium text-slate-400">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  apiHealth === "ok"
-                    ? "bg-emerald-400"
-                    : apiHealth === "checking"
-                    ? "bg-slate-400"
-                    : "bg-red-400"
-                }`}
-                aria-hidden="true"
-              />
-              <span className={apiHealth === "ok" ? "text-emerald-400" : apiHealth === "offline" ? "text-red-300" : "text-slate-400"}>
-                {apiHealth === "ok"
-                  ? "Engine Ready"
-                  : apiHealth === "checking"
-                  ? "Checking Engine..."
-                  : "Engine Offline"}
-              </span>
-            </div>
-          </div>
-        </aside>
-
-        {/* Right Workspace Column: Top Bar + Main Screen Viewport */}
+        {/* Main Screen Viewport */}
         <div className="flex-1 min-w-0 flex flex-col">
-          {/* Authenticated Top Bar */}
-          <header className="h-14 border-b border-white/10 bg-[#0B0F1A]/90 backdrop-blur-sm px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5 text-xs text-slate-400">
-              <VaultLogoMark className="w-5 h-5 shrink-0" />
-              <span className="font-semibold text-white tracking-tight">VAULT</span>
-              <span className="hidden sm:inline text-slate-600">/</span>
-              <span className="hidden sm:inline text-xs font-medium text-slate-300">
-                {NAV_ITEMS.find((i) => i.id === activeScreen)?.label ?? "Dashboard"}
-              </span>
-            </div>
-
-            {/* User Avatar & Dropdown */}
-            <div ref={menuRef} className="relative">
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                aria-label="Open account menu"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className="flex items-center gap-2.5 rounded-full border border-white/10 bg-[#111827] hover:bg-white/5 pl-1.5 pr-3 py-1 transition-colors cursor-pointer"
-              >
-                <span className="w-7 h-7 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-300 text-[11px] font-semibold flex items-center justify-center shrink-0">
-                  {userInitials || <UserIcon className="w-3.5 h-3.5" />}
-                </span>
-                <span className="hidden sm:inline text-xs font-medium text-slate-200 max-w-[140px] truncate">
-                  {authUser.displayName}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-              </button>
-
-              {menuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-xl border border-white/10 bg-[#111827] shadow-2xl shadow-black/50 z-50 divide-y divide-white/10 overflow-hidden"
-                >
-                  <div className="px-4 py-3 space-y-0.5">
-                    <p className="text-xs font-semibold text-white truncate">
-                      {authUser.displayName}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-400 truncate">
-                      {authUser.email}
-                    </p>
-                  </div>
-                  <div className="py-1.5">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => navigateScreen("settings-about")}
-                      className="w-full px-4 py-2 text-left text-xs text-slate-200 hover:bg-white/5 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <Settings className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                      <span>Settings / About</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleSignOut()}
-                      className="w-full px-4 py-2 text-left text-xs text-red-300 hover:bg-red-500/10 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
-                      <span>Sign Out</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </header>
-
           <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
             {activeScreen === "dashboard" && (
               <DashboardScreen
