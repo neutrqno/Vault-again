@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="v-left" x1="10" y1="10" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F7FF" />
+      <stop offset="55%" stop-color="#B9D4F8" />
+      <stop offset="100%" stop-color="#4E83D8" />
+    </linearGradient>
+    <linearGradient id="v-right" x1="32" y1="56" x2="46" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+    <linearGradient id="v-shield" x1="25" y1="15" x2="39" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#B9D6FA" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0B0F1A" />
+  <path d="M9 11 L23.5 11 L32 39 L32 57 Z" fill="url(#v-left)" />
+  <path d="M32 57 L32 39 L38.5 19 L44.5 19 L39 40 Z" fill="url(#v-right)" />
+  <rect x="38.5" y="29" width="4.4" height="4.4" rx="0.7" fill="#3B82F6" />
+  <rect x="43.8" y="25.5" width="4.4" height="4.4" rx="0.7" fill="#60A5FA" />
+  <rect x="40.5" y="22.5" width="3.8" height="3.8" rx="0.6" fill="#2563EB" />
+  <rect x="45.8" y="19.5" width="4.4" height="4.4" rx="0.7" fill="#60A5FA" />
+  <rect x="42" y="15.5" width="3.8" height="3.8" rx="0.6" fill="#93C5FD" />
+  <rect x="47" y="13.5" width="4.4" height="4.4" rx="0.7" fill="#3B82F6" />
+  <rect x="52" y="15.2" width="3.6" height="3.6" rx="0.6" fill="#60A5FA" />
+  <rect x="44" y="9.5" width="3.6" height="3.6" rx="0.6" fill="#60A5FA" />
+  <rect x="49.5" y="8.2" width="4.2" height="4.2" rx="0.7" fill="#93C5FD" />
+  <rect x="54.5" y="10" width="3.2" height="3.2" rx="0.6" fill="#3B82F6" />
+  <rect x="47.2" y="4.5" width="3" height="3" rx="0.5" fill="#3B82F6" />
+  <rect x="53" y="5" width="2.8" height="2.8" rx="0.5" fill="#93C5FD" />
+  <path
+    d="M32 14.5 C36.5 14.5 39.2 17.6 39.2 21.8 C39.2 27.6 36.2 32.5 32 35.5 C27.8 32.5 24.8 27.6 24.8 21.8 C24.8 17.6 27.5 14.5 32 14.5 Z"
+    fill="url(#v-shield)"
+  />
+  <circle cx="32" cy="22.4" r="2.5" fill="#0B0F1A" />
+  <path d="M30.8 24 L33.2 24 L34 30 L30 30 Z" fill="#0B0F1A" />
+</svg>

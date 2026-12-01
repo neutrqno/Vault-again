@@ -16,12 +16,12 @@ import {
   LogOut,
   ScanSearch,
   Settings,
-  Shield,
   SlidersHorizontal,
   Unlock,
   User as UserIcon,
   type LucideIcon,
 } from "lucide-react";
+import { VaultLogo, VaultLogoMark } from "./components/VaultLogo";
 import {
   clearOperationsHistory,
   fetchDiagnostics,
@@ -75,7 +75,6 @@ const NAV_ITEMS: Array<{
   icon: LucideIcon;
 }> = [
   { id: "dashboard", path: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "history", path: "/history", label: "History", icon: History },
   {
     id: "image-analysis",
     path: "/image-analysis",
@@ -101,6 +100,7 @@ const NAV_ITEMS: Array<{
     label: "How It Works",
     icon: SlidersHorizontal,
   },
+  { id: "history", path: "/history", label: "History", icon: History },
 ];
 
 function isAuthPath(path: string): path is AuthPath {
@@ -532,7 +532,7 @@ export function App() {
     return (
       <div className="vault-auth-shell min-h-screen bg-[#0B0F1A] text-slate-200 flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-medium">
-          <Shield className="w-5 h-5 text-blue-400 animate-pulse" aria-hidden="true" />
+          <VaultLogoMark className="w-6 h-6 animate-pulse" />
           <span>Initializing VAULT session...</span>
         </div>
       </div>
@@ -599,19 +599,10 @@ export function App() {
         <aside className="lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#070B14] flex flex-col justify-between">
           <div className="p-4 sm:p-5 space-y-6">
             <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
-              <div className="flex items-center gap-3">
-                <span className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-400/30 flex items-center justify-center shrink-0 shadow-lg shadow-blue-950/30">
-                  <Shield className="w-4 h-4 text-blue-400" aria-hidden="true" />
-                </span>
-                <div>
-                  <span className="block text-base font-bold tracking-tight text-white leading-none">
-                    VAULT
-                  </span>
-                  <span className="block text-[10px] font-medium text-blue-400 mt-1">
-                    Private Image Hiding
-                  </span>
-                </div>
-              </div>
+              <VaultLogo
+                subtitle="Private Image Hiding"
+                size="md"
+              />
             </div>
 
             <nav
@@ -696,7 +687,7 @@ export function App() {
           {/* Authenticated Top Bar */}
           <header className="h-14 border-b border-white/10 bg-[#0B0F1A]/90 backdrop-blur-sm px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 text-xs text-slate-400">
-              <Shield className="w-4 h-4 text-blue-400" aria-hidden="true" />
+              <VaultLogoMark className="w-5 h-5 shrink-0" />
               <span className="font-semibold text-white tracking-tight">VAULT</span>
               <span className="hidden sm:inline text-slate-600">/</span>
               <span className="hidden sm:inline text-xs font-medium text-slate-300">

@@ -95,10 +95,15 @@ export function NormalVsLsbViewer({
 
   const renderOverlay = () => {
     if (!highlightBox || !imageWidth || !imageHeight) return null;
+    const badgeText =
+      compact && highlightLabel.startsWith("AI Pick:")
+        ? "AI Spot"
+        : highlightLabel;
     return (
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute border-2 border-lime-400 bg-lime-400/10 rounded-sm shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+        title={highlightLabel}
+        className="pointer-events-none absolute border-2 border-lime-400 bg-lime-400/10 rounded-sm shadow-[0_0_0_1px_rgba(0,0,0,0.6)] overflow-hidden"
         style={{
           left: `${(highlightBox.x / imageWidth) * 100}%`,
           top: `${(highlightBox.y / imageHeight) * 100}%`,
@@ -106,8 +111,8 @@ export function NormalVsLsbViewer({
           height: `${(highlightBox.height / imageHeight) * 100}%`,
         }}
       >
-        <span className="inline-block bg-lime-400 text-slate-950 text-[10px] font-semibold px-1.5 py-0.5 rounded-br leading-none">
-          {highlightLabel}
+        <span className="inline-block max-w-full whitespace-nowrap truncate bg-lime-400 text-slate-950 text-[9px] font-bold px-1.5 py-0.5 rounded-br leading-none">
+          {badgeText}
         </span>
       </div>
     );

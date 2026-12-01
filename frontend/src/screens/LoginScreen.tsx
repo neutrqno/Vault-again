@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AlertCircle, ExternalLink, Eye, EyeOff, Loader2, Shield } from "lucide-react";
+import { AlertCircle, ExternalLink, Eye, EyeOff, Loader2 } from "lucide-react";
 import { LiquidBackground } from "../components/LiquidBackground";
+import { VaultLogo } from "../components/VaultLogo";
 import {
   AuthActionError,
   login,
@@ -238,21 +239,14 @@ export function LoginScreen({
             />
 
             <div className="relative z-10 space-y-6">
-              {/* Brand header matching web app sidebar */}
+              {/* Brand header */}
               <div className="space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-[#3B82F6]/15 border border-[#3B82F6]/30 flex items-center justify-center shrink-0">
-                    <Shield className="w-4 h-4 text-[#60A5FA]" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="block text-[15px] font-semibold tracking-tight text-white leading-tight">
-                      VAULT
-                    </span>
-                    <span className="block text-[10px] font-medium uppercase tracking-[0.16em] text-[#60A5FA] mt-0.5">
-                      INTELLIGENT STEGANOGRAPHY
-                    </span>
-                  </div>
-                </div>
+                <VaultLogo
+                  fullForm="Visual Adaptive Unseen-data Layering Technology"
+                  subtitle=""
+                  size="lg"
+                  showMediaScope={false}
+                />
 
                 <h1 className="text-[28px] font-semibold tracking-tight text-white leading-tight">
                   Login

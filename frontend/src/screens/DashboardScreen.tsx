@@ -1,4 +1,5 @@
 import { ArrowRight, History, Lock, ScanSearch, ShieldCheck, Unlock } from "lucide-react";
+import { VaultLogoMark } from "../components/VaultLogo";
 import type {
   AggregateStats,
   DiagnosticsResult,
@@ -41,13 +42,18 @@ export function DashboardScreen({
     <div className="space-y-7">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/10 pb-5">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Welcome to VAULT
-          </h1>
-          <p className="text-sm text-slate-400">
-            Hide confidential details, pass keys, or private images inside everyday photos with AI-guided placement.
-          </p>
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-[#111827] border border-[#3B82F6]/30 flex items-center justify-center shrink-0 mt-0.5">
+            <VaultLogoMark className="w-7 h-7" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              Welcome to VAULT
+            </h1>
+            <p className="text-sm text-slate-400">
+              Hide confidential details, pass keys, or private images inside everyday photos with AI-guided placement.
+            </p>
+          </div>
         </div>
 
         <span

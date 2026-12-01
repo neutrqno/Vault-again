@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Activity, ShieldCheck } from "lucide-react";
 import { fetchDiagnostics, type DiagnosticsResult } from "../api/client";
 import { formatBytes } from "../components/ImageDropzone";
+import { VaultLogo } from "../components/VaultLogo";
 
 interface SettingsAboutScreenProps {
   apiHealth?: "checking" | "ok" | "offline";
@@ -39,13 +40,20 @@ export function SettingsAboutScreen({
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-white/10 pb-5">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            How It Works &amp; Settings
-          </h1>
-          <p className="text-sm text-slate-400">
-            Simple guide to hiding secrets, comparing Normal vs LSB views, and checking engine health.
-          </p>
+        <div className="space-y-3">
+          <VaultLogo
+            subtitle="Visual Adaptive Unseen-data Layering Technology"
+            size="lg"
+            showMediaScope
+          />
+          <div className="space-y-1">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+              How It Works &amp; Settings
+            </h1>
+            <p className="text-sm text-slate-400">
+              Simple guide to hiding text and private images, comparing Normal vs LSB views, and checking engine health.
+            </p>
+          </div>
         </div>
 
         <span

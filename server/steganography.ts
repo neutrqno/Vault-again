@@ -757,7 +757,7 @@ function computeAiSpotRecommendations(
     lookup.set(`${c.row - 1}:${c.col - 1}`, c);
   }
 
-  // Evaluate compact contiguous rectangular clusters (2x2, 3x2, 2x3, 3x3, 4x2, 2x4, 4x3)
+  // Evaluate balanced contiguous rectangular clusters from 2x2 up to 6x4
   const shapes: Array<[number, number]> = [
     [2, 2],
     [3, 2],
@@ -766,7 +766,12 @@ function computeAiSpotRecommendations(
     [4, 2],
     [2, 4],
     [4, 3],
-    [1, 1],
+    [3, 4],
+    [4, 4],
+    [5, 3],
+    [5, 4],
+    [6, 3],
+    [6, 4],
   ];
 
   interface ScoredCandidate extends AiSpotCandidate {
@@ -810,11 +815,13 @@ function computeAiSpotRecommendations(
         const avoidCount = blockCells.filter((cell) => cell.classification === "AVOID").length;
         const recCount = blockCells.filter((cell) => cell.classification === "REC").length;
 
-        // Balance high texture quality with practical payload capacity (prefer >= 2x2 regions)
-        const sizeBonus = blockCells.length >= 4 && blockCells.length <= 9 ? 6 : blockCells.length === 1 ? -14 : 2;
-        const avoidPenalty = avoidCount * 6;
+        // Balance texture quality with usable payload capacity (normalized by block size)
+        const capacityBonus =
+          rawBytes >= 24_000 ? 11 : rawBytes >= 12_000 ? 8 : rawBytes >= 6_000 ? 4 : -18;
+        const sizeBonus = blockCells.length >= 6 && blockCells.length <= 16 ? 5 : 2;
+        const avoidPenalty = (avoidCount / blockCells.length) * 16;
         const recBonus = (recCount / blockCells.length) * 8;
-        const rankScore = avgSuit + sizeBonus + recBonus - avoidPenalty;
+        const rankScore = avgSuit + capacityBonus + sizeBonus + recBonus - avoidPenalty;
 
         candidates.push({
           locationLabel: describeBoxLocation(box, imgW, imgH),

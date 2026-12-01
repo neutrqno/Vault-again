@@ -87,24 +87,100 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+async function convertCoverToLosslessPngIfNeeded(file: File): Promise<{
+  file: File;
+  converted: boolean;
+}> {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  const mime = file.type.toLowerCase();
+  const isAlreadyLossless =
+    ext === "png" ||
+    ext === "bmp" ||
+    ext === "tiff" ||
+    ext === "tif" ||
+    mime === "image/png" ||
+    mime === "image/bmp" ||
+    mime === "image/x-ms-bmp" ||
+    mime === "image/tiff";
+
+  if (isAlreadyLossless) {
+    return { file, converted: false };
+  }
+
+  if (file.size > 32 * 1024 * 1024) {
+    throw new Error("Image exceeds the 32 MB maximum upload size.");
+  }
+  if (!mime.startsWith("image/") && !/\.(jpg|jpeg|webp|gif|avif)$/i.test(file.name)) {
+    throw new Error(`Unsupported file "${file.name}". Please choose an image file.`);
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    const url = URL.createObjectURL(file);
+    el.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(el);
+    };
+    el.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(`Could not load "${file.name}".`));
+    };
+    el.src = url;
+  });
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, img.naturalWidth);
+  canvas.height = Math.max(1, img.naturalHeight);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas 2D context unavailable.");
+  }
+  ctx.drawImage(img, 0, 0);
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((res) => {
+      if (res) resolve(res);
+      else reject(new Error("Could not convert cover photo to PNG."));
+    }, "image/png");
+  });
+
+  const pngName = (file.name.replace(/\.[^.]+$/, "") || "cover") + ".png";
+  return {
+    file: new File([blob], pngName, { type: "image/png" }),
+    converted: true,
+  };
+}
+
+interface SecretImageAttachment {
+  filename: string;
+  mime: string;
+  base64: string;
+  previewUrl: string;
+  byteSize: number;
+  wasOptimized: boolean;
+}
+
 async function compressSecretImageToBudget(
   file: File,
-  maxBinaryBytes: number
-): Promise<{ filename: string; mime: string; base64: string; previewUrl: string; byteSize: number }> {
+  maxEmbeddedBytes: number,
+  overheadBytes: number
+): Promise<SecretImageAttachment> {
   const rawBuffer = await file.arrayBuffer();
   const rawB64 = arrayBufferToBase64(rawBuffer);
-  // 4/3 base64 expansion check: if raw fits already, keep exact original bytes
-  if (rawB64.length + 120 <= maxBinaryBytes) {
+  const safeBase64Budget = Math.max(128, maxEmbeddedBytes - overheadBytes - 16);
+
+  // Keep exact original bytes whenever it fits cleanly
+  if (rawB64.length <= safeBase64Budget) {
     return {
       filename: file.name,
       mime: file.type || "image/png",
       base64: rawB64,
       previewUrl: URL.createObjectURL(file),
       byteSize: rawB64.length,
+      wasOptimized: false,
     };
   }
 
-  // Fit inside capacity by resizing cleanly with canvas (preserving readability)
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     const url = URL.createObjectURL(file);
@@ -119,13 +195,15 @@ async function compressSecretImageToBudget(
     el.src = url;
   });
 
-  const targetBytes = Math.max(4000, maxBinaryBytes - 200);
-  const scales = [1, 0.75, 0.55, 0.4, 0.28, 0.18];
-  const qualities = [0.85, 0.7, 0.52, 0.36];
+  const scales = [1, 0.8, 0.65, 0.5, 0.38, 0.28, 0.2, 0.14, 0.09, 0.06, 0.04];
+  const qualities = [0.88, 0.74, 0.58, 0.42, 0.28, 0.18];
+  const baseName = file.name.replace(/\.[^.]+$/, "") || "secret-image";
+
+  let smallestCandidate: SecretImageAttachment | null = null;
 
   for (const scale of scales) {
-    const w = Math.max(32, Math.round(img.naturalWidth * scale));
-    const h = Math.max(32, Math.round(img.naturalHeight * scale));
+    const w = Math.max(20, Math.round(img.naturalWidth * scale));
+    const h = Math.max(20, Math.round(img.naturalHeight * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
@@ -133,28 +211,44 @@ async function compressSecretImageToBudget(
     if (!ctx) continue;
     ctx.drawImage(img, 0, 0, w, h);
 
-    for (const q of qualities) {
-      const dataUrl = canvas.toDataURL("image/webp", q);
-      const b64 = dataUrl.split(",")[1] ?? "";
-      if (b64.length > 0 && b64.length <= targetBytes) {
-        return {
-          filename: file.name.replace(/\.[^.]+$/, "") + ".webp",
-          mime: "image/webp",
+    for (const mime of ["image/webp", "image/jpeg"] as const) {
+      const ext = mime === "image/webp" ? "webp" : "jpg";
+      for (const q of qualities) {
+        const dataUrl = canvas.toDataURL(mime, q);
+        if (!dataUrl.startsWith(`data:${mime}`)) continue;
+        const b64 = dataUrl.split(",")[1] ?? "";
+        if (!b64) continue;
+
+        const candidate: SecretImageAttachment = {
+          filename: `${baseName}.${ext}`,
+          mime,
           base64: b64,
           previewUrl: dataUrl,
           byteSize: b64.length,
+          wasOptimized: true,
         };
+
+        if (!smallestCandidate || b64.length < smallestCandidate.byteSize) {
+          smallestCandidate = candidate;
+        }
+        if (b64.length <= safeBase64Budget) {
+          return candidate;
+        }
       }
     }
   }
 
-  // Fallback return smallest attempt
+  if (smallestCandidate && smallestCandidate.byteSize < rawB64.length) {
+    return smallestCandidate;
+  }
+
   return {
     filename: file.name,
     mime: file.type || "image/png",
     base64: rawB64,
     previewUrl: URL.createObjectURL(file),
     byteSize: rawB64.length,
+    wasOptimized: false,
   };
 }
 
@@ -178,16 +272,14 @@ export function HideSecretScreen({
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [coverNotice, setCoverNotice] = useState<string | null>(null);
 
   const [secretKind, setSecretKind] = useState<"text" | "image">("text");
   const [message, setMessage] = useState("");
-  const [secretImageAttachment, setSecretImageAttachment] = useState<{
-    filename: string;
-    mime: string;
-    base64: string;
-    previewUrl: string;
-    byteSize: number;
-  } | null>(null);
+  const [secretImageSourceFile, setSecretImageSourceFile] = useState<File | null>(null);
+  const [secretImageAttachment, setSecretImageAttachment] =
+    useState<SecretImageAttachment | null>(null);
+  const [imageFitNotice, setImageFitNotice] = useState<string | null>(null);
   const [attachingImage, setAttachingImage] = useState(false);
 
   const [encryptEnabled, setEncryptEnabled] = useState(true);
@@ -213,6 +305,15 @@ export function HideSecretScreen({
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [coverFile]);
+
+  useEffect(() => {
+    const url = secretImageAttachment?.previewUrl;
+    return () => {
+      if (url && url.startsWith("blob:")) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [secretImageAttachment]);
 
   const imgW = analysisResult?.imageInfo.width ?? 0;
   const imgH = analysisResult?.imageInfo.height ?? 0;
@@ -306,34 +407,122 @@ export function HideSecretScreen({
     onChangeRegionBox(next);
   };
 
-  const handleFileChange = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const picked = files[0];
-    const err = validateLosslessFile(picked);
-    if (err) {
-      setFileError(err);
+  const noteByteLength = useMemo(
+    () => (message.trim() ? new TextEncoder().encode(message.trim()).length + 12 : 0),
+    [message]
+  );
+
+  // Re-fit attached confidential image cleanly when placement mode, cover image, or lock setting changes
+  useEffect(() => {
+    if (!secretImageSourceFile || !analysisResult || availableCapacityBytes <= 0) return;
+    let cancelled = false;
+    const overhead =
+      64 +
+      Math.min(80, secretImageSourceFile.name.length) +
+      noteByteLength +
+      (encryptEnabled ? ENCRYPTED_OVERHEAD : 0);
+
+    // Reserve gentle margin inside capacity so Space Used stays safely under 100%
+    const targetCap = Math.max(256, availableCapacityBytes - 64);
+    const fitsRaw =
+      Math.ceil((secretImageSourceFile.size * 4) / 3) + overhead <= targetCap;
+
+    const currentTooBig =
+      secretImageAttachment !== null &&
+      secretImageAttachment.byteSize + overhead > availableCapacityBytes;
+    const canRestoreHigherQuality =
+      secretImageAttachment !== null &&
+      secretImageAttachment.wasOptimized &&
+      (fitsRaw || availableCapacityBytes - (secretImageAttachment.byteSize + overhead) > 4096);
+
+    if (secretImageAttachment && !currentTooBig && !canRestoreHigherQuality) {
       return;
     }
-    setFileError(null);
-    setEncodeResult(null);
-    onChangeCoverFile(picked);
+
+    void compressSecretImageToBudget(secretImageSourceFile, targetCap, overhead).then(
+      (packed) => {
+        if (!cancelled) {
+          setSecretImageAttachment(packed);
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    secretImageSourceFile,
+    analysisResult,
+    availableCapacityBytes,
+    encryptEnabled,
+    noteByteLength,
+  ]);
+
+  const handleFileChange = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const picked = files[0];
+    try {
+      setFileError(null);
+      setCoverNotice(null);
+      setEncodeResult(null);
+      const { file, converted } = await convertCoverToLosslessPngIfNeeded(picked);
+      if (converted) {
+        setCoverNotice(
+          `Converted ${picked.name} to lossless PNG so hidden bits stay protected.`
+        );
+      }
+      onChangeCoverFile(file);
+    } catch (err) {
+      setFileError(
+        err instanceof Error
+          ? err.message
+          : validateLosslessFile(picked) || "Unsupported cover image."
+      );
+    }
   };
 
   const handleAttachSecretImage = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const picked = files[0];
-    if (!picked.type.startsWith("image/")) {
+    if (!picked.type.startsWith("image/") && !/\.(png|jpg|jpeg|webp|bmp|gif|avif)$/i.test(picked.name)) {
       setSubmitError("Please choose a valid image file to hide.");
       return;
     }
     setAttachingImage(true);
     setSubmitError(null);
+    setImageFitNotice(null);
     try {
-      const budget = Math.max(
-        6000,
-        (availableCapacityBytes || analysisResult?.imageInfo.capacityBytes || 120000) - 512
+      const overhead =
+        64 +
+        Math.min(80, picked.name.length) +
+        noteByteLength +
+        (encryptEnabled ? ENCRYPTED_OVERHEAD : 0);
+      const rawEstimatedEmbedded = Math.ceil((picked.size * 4) / 3) + overhead;
+      const fullCap = analysisResult?.imageInfo.capacityBytes ?? 0;
+
+      let targetCap = availableCapacityBytes;
+      if (
+        analysisResult &&
+        selectedMode !== "adaptive" &&
+        selectedMode !== "lsb" &&
+        fullCap > availableCapacityBytes &&
+        rawEstimatedEmbedded > Math.max(0, availableCapacityBytes - 256)
+      ) {
+        onChangeMode("adaptive");
+        targetCap = fullCap;
+        setImageFitNotice(
+          `Switched to Smart Full Image (${formatBytes(fullCap)} space) so your confidential image fits with better clarity.`
+        );
+      } else if (!targetCap) {
+        targetCap = Math.max(64_000, rawEstimatedEmbedded);
+      }
+
+      const packed = await compressSecretImageToBudget(
+        picked,
+        Math.max(256, targetCap - 64),
+        overhead
       );
-      const packed = await compressSecretImageToBudget(picked, budget);
+      setSecretImageSourceFile(picked);
       setSecretImageAttachment(packed);
       setSecretKind("image");
     } catch (err) {
@@ -488,10 +677,10 @@ export function HideSecretScreen({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".png,.bmp,.tiff,.tif,image/png,image/bmp,image/tiff"
+        accept=".png,.bmp,.tiff,.tif,.jpg,.jpeg,.webp,image/*"
         className="sr-only"
         onChange={(e) => {
-          handleFileChange(e.target.files);
+          void handleFileChange(e.target.files);
           e.target.value = "";
         }}
       />
@@ -537,6 +726,12 @@ export function HideSecretScreen({
               </div>
             )}
 
+            {coverNotice && (
+              <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 py-2 text-xs text-blue-200">
+                {coverNotice}
+              </div>
+            )}
+
             {isAnalyzing && coverFile && (
               <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-blue-200">
                 <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" aria-hidden="true" />
@@ -553,7 +748,7 @@ export function HideSecretScreen({
                     onClick={() => fileInputRef.current?.click()}
                     className="rounded-xl px-3.5 py-2 bg-[#3B82F6] hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Upload PNG / BMP / TIFF
+                    Upload Cover Image
                   </button>
                   <button
                     type="button"
@@ -639,20 +834,44 @@ export function HideSecretScreen({
               />
             </div>
 
-            <div className="text-xs text-slate-400">
-              Stealth:{" "}
-              <strong
-                className={
-                  isOverCapacity
-                    ? "text-red-400"
-                    : usagePct > 65 || selectedMode === "lsb"
-                    ? "text-amber-300"
-                    : "text-emerald-400"
-                }
-              >
-                {detectabilityLabel}
-              </strong>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <div>
+                Stealth:{" "}
+                <strong
+                  className={
+                    isOverCapacity
+                      ? "text-red-400"
+                      : usagePct > 65 || selectedMode === "lsb"
+                      ? "text-amber-300"
+                      : "text-emerald-400"
+                  }
+                >
+                  {detectabilityLabel}
+                </strong>
+              </div>
+              {analysisResult && selectedMode !== "adaptive" && selectedMode !== "lsb" && (
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  Full image max: {formatBytes(analysisResult.imageInfo.capacityBytes)}
+                </span>
+              )}
             </div>
+
+            {isOverCapacity &&
+              analysisResult &&
+              selectedMode !== "adaptive" &&
+              selectedMode !== "lsb" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeMode("adaptive");
+                    setImageFitNotice(null);
+                    setSubmitError(null);
+                  }}
+                  className="w-full rounded-xl py-2 px-3 bg-blue-500/15 hover:bg-blue-500/25 border border-blue-400/35 text-xs font-semibold text-blue-200 transition-colors cursor-pointer"
+                >
+                  Switch to Smart Full Image ({formatBytes(analysisResult.imageInfo.capacityBytes)} available)
+                </button>
+              )}
           </div>
 
           {/* 3. Output Card (once completed) */}
@@ -814,43 +1033,53 @@ export function HideSecretScreen({
                     <span>Preparing your confidential image to fit inside the cover...</span>
                   </div>
                 ) : secretImageAttachment ? (
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={secretImageAttachment.previewUrl}
-                        alt={secretImageAttachment.filename}
-                        referrerPolicy="no-referrer"
-                        className="w-14 h-14 rounded-lg object-cover border border-white/10 shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-white truncate">
-                          {secretImageAttachment.filename}
-                        </p>
-                        <p className="text-[11px] font-mono text-emerald-400 tabular-nums">
-                          Ready to hide · {formatBytes(secretImageAttachment.byteSize)}
-                        </p>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={secretImageAttachment.previewUrl}
+                          alt={secretImageAttachment.filename}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-14 rounded-lg object-cover border border-white/10 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {secretImageAttachment.filename}
+                          </p>
+                          <p className="text-[11px] font-mono text-emerald-400 tabular-nums">
+                            Ready to hide · {formatBytes(secretImageAttachment.byteSize)}
+                            {secretImageAttachment.wasOptimized ? " · Auto-fitted" : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => secretImageInputRef.current?.click()}
+                          className="rounded-lg px-2.5 py-1 text-xs border border-white/10 text-slate-200 hover:bg-white/5 cursor-pointer"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Remove attached image"
+                          onClick={() => {
+                            setSecretImageSourceFile(null);
+                            setSecretImageAttachment(null);
+                            setImageFitNotice(null);
+                            setSecretKind("text");
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => secretImageInputRef.current?.click()}
-                        className="rounded-lg px-2.5 py-1 text-xs border border-white/10 text-slate-200 hover:bg-white/5 cursor-pointer"
-                      >
-                        Replace
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Remove attached image"
-                        onClick={() => {
-                          setSecretImageAttachment(null);
-                          setSecretKind("text");
-                        }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </div>
+                    {imageFitNotice && (
+                      <p className="text-[11px] text-blue-300 bg-blue-500/10 border border-blue-400/20 rounded-lg px-2.5 py-1.5 leading-snug">
+                        {imageFitNotice}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <button
